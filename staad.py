@@ -7,8 +7,8 @@ at mid-span in the Courbon position, so the grillage moments can be compared
 directly with the hand (Courbon) distribution — that comparison is the check.
 """
 import math
-from .inputs import BridgeInput
-from . import irc
+from inputs import BridgeInput
+import irc
 
 
 def _tee_props(bf, bw, D, t):

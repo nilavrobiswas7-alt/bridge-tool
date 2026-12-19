@@ -1,10 +1,10 @@
 """Run the full v1 design: inputs -> slab, girders, cross girders -> log."""
 import math
 import copy
-from .inputs import BridgeInput, validate_scope
-from .calclog import CalcLog
-from .design import design_deck_slab, design_girders, design_cross_girders
-from .grillage import solve_grillage
+from inputs import BridgeInput, validate_scope
+from calclog import CalcLog
+from design import design_deck_slab, design_girders, design_cross_girders
+from grillage import solve_grillage
 
 
 class OutOfScope(Exception):

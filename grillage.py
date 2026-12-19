@@ -7,9 +7,9 @@ with bending (EI) and St Venant torsion (GJ).
 """
 import math
 import numpy as np
-from .inputs import BridgeInput
-from .staad import _tee_props
-from . import irc
+from inputs import BridgeInput
+from staad import _tee_props
+import irc
 
 
 def _member_k(EI, GJ, L):

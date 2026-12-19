@@ -4,10 +4,10 @@ Follows the procedure of the textbook worked example (bridge2.pdf, Example 8.7)
 with the differences listed in the validation report.
 """
 import math
-from .inputs import BridgeInput
-from .calclog import CalcLog
-from . import irc
-from .pigeaud import pigeaud
+from inputs import BridgeInput
+from calclog import CalcLog
+import irc
+from pigeaud import pigeaud
 
 AA = irc.CLASS_AA_TRACKED
 F = irc.LOAD_FACTORS_ULS

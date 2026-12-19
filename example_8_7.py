@@ -10,10 +10,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bridgedesign.inputs import BridgeInput
-from bridgedesign.engine import run_design
-from bridgedesign.report import render_report
-from bridgedesign.staad import write_std
+from inputs import BridgeInput
+from engine import run_design
+from report import render_report
+from staad import write_std
 
 # Example 8.7 data. The book chose 16 mm bars at 150 mm in the slab; we fix
 # the same spacing so the checks that follow are comparable.

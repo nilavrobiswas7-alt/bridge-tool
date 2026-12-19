@@ -5,11 +5,11 @@ Run:  streamlit run app.py
 import pandas as pd
 import streamlit as st
 
-from bridgedesign.inputs import BridgeInput, validate_scope
-from bridgedesign.engine import run_design
-from bridgedesign.report import render_report
-from bridgedesign.staad import write_std
-from validation.example_8_7 import EXAMPLE_8_7, compare, comparison_html
+from inputs import BridgeInput, validate_scope
+from engine import run_design
+from report import render_report
+from staad import write_std
+from example_8_7 import EXAMPLE_8_7, compare, comparison_html
 
 st.set_page_config(page_title="RCC T-girder bridge design (v1)", layout="wide")
 st.title("RCC T-girder bridge design: v1")
