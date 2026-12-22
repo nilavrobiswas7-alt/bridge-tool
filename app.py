@@ -18,7 +18,9 @@ try:
     from bridgedesign.design import courbon_factors
     from bridgedesign import irc
     from validation.example_8_7 import EXAMPLE_8_7, compare, comparison_html
+    from bridgedesign.model3d import build_model, bar_schedule, LAYERS
 except ImportError:
+    from model3d import build_model, bar_schedule, LAYERS
     from inputs import BridgeInput, validate_scope
     from engine import run_design
     from report import render_report
@@ -236,7 +238,7 @@ def checks_table(rows, show_element=True):
 
 
 # -------------------------------------------------------------------- tabs --
-names = ["Overview", "Deck slab", "Main girders", "Cross girders"]
+names = ["Overview", "3D model", "Deck slab", "Main girders", "Cross girders"]
 names += ["Validation vs textbook"] if example else []
 names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
@@ -266,6 +268,32 @@ with tabs["Overview"]:
         ["Cross girders", f"{c['nbar']} bars of {inp.cross_girder_bar_mm:.0f} mm top and bottom; "
                           f"2-legged links @ {c['s_links']:.0f} mm"],
     ], columns=["Element", "Provided"]).set_index("Element"))
+
+with tabs["3D model"]:
+    st.markdown("#### 3D model generated from the inputs and the design")
+    ca, cb = st.columns([3, 2])
+    with ca:
+        shown = st.multiselect("Show", LAYERS, default=[l for l in LAYERS if l != "Class AA vehicle"],
+                               help="Turn layers on and off. Drag to rotate, scroll to zoom, double-click to reset.")
+    with cb:
+        part = st.radio("Part of the span", ["Whole span", "Middle 4 m", "End 4 m (near support)"],
+                        horizontal=True,
+                        help="Showing a 4 m part makes the bars easier to see.")
+    L = used.span
+    xr = {"Whole span": (0.0, L), "Middle 4 m": (L / 2 - 2, L / 2 + 2),
+          "End 4 m (near support)": (0.0, 4.0)}[part]
+    fig3d = build_model(used, res, g["tracks"], vehicle=AA, layers=set(shown), x_range=xr)
+    st.plotly_chart(fig3d, width="stretch", config={"displaylogo": False})
+    st.caption("Rebar is drawn at its designed position and spacing. Hanger bars are nominal (detailing), "
+               "and hogging steel over the girders is not designed in v1, so it is not shown.")
+    st.markdown("#### Bar schedule")
+    sched = pd.DataFrame(bar_schedule(used, res))
+    st.dataframe(sched, hide_index=True, width="stretch")
+    st.caption(f"Total reinforcement ≈ {sched['Weight (kg)'].sum() / 1000:.1f} t "
+               "(straight lengths, laps and hooks not included).")
+    st.download_button("Download 3D model (interactive HTML)",
+                       fig3d.to_html(include_plotlyjs="cdn", full_html=True),
+                       file_name="bridge_3d_model.html", mime="text/html")
 
 with tabs["Deck slab"]:
     k = st.columns(4)
