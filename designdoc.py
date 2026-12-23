@@ -1,0 +1,1321 @@
+"""Step-by-step design document, built from the inputs and the design results.
+
+build_document(inp, res) returns a list of parts. Each part holds steps, and
+each step carries: a plain-language reason, the formula, the same formula with
+the numbers put in, the result, and every symbol used with its meaning, value
+and unit. The app shows the parts on screen; to_docx() writes the same parts
+to a Word file with real (editable) equations.
+
+Every step is worked out again here from the numbers it prints, and compared
+with the engine. A step that does not agree is listed in doc["mismatch"].
+"""
+import datetime
+import io
+import math
+import re
+
+try:
+    from . import irc
+    from .pigeaud import pigeaud
+except ImportError:
+    import irc
+    from pigeaud import pigeaud
+
+AA = irc.CLASS_AA_TRACKED
+
+ABBREVIATIONS = [
+    ("RCC", "Reinforced cement concrete"), ("IRC", "Indian Roads Congress (publisher of the bridge codes)"),
+    ("IRC 6", "Code for loads on road bridges"), ("IRC 112", "Code for the design of concrete road bridges"),
+    ("DL", "Dead load: the permanent weight of the bridge itself"),
+    ("LL", "Live load: the vehicle on the bridge"),
+    ("Class AA", "IRC heavy tracked vehicle, 700 kN on two tracks"),
+    ("ULS", "Ultimate limit state: is the bridge strong enough?"),
+    ("SLS", "Serviceability limit state: does it behave well in daily use (cracks)?"),
+    ("c/c", "Centre-to-centre distance"), ("Cl.", "Clause number in the code"),
+    ("M25", "Concrete with a characteristic strength of 25 N/mm² (other grades likewise)"),
+    ("Fe 415", "Steel with a yield strength of 415 N/mm² (other grades likewise)"),
+    ("kN", "Kilonewton, a unit of force (about 100 kg of weight)"),
+    ("kN·m", "Kilonewton-metre, a unit of bending moment"),
+    ("N/mm²", "Newton per square millimetre, a unit of stress (same as MPa)"),
+]
+
+# Meaning of every symbol (LaTeX -> plain words). Each symbol has one meaning.
+SYM = {
+    r"g_s": "Weight of the slab per square metre", r"g_{wc}": "Weight of the wearing coat per square metre",
+    r"g": "Total dead load on the slab per square metre", r"t": "Thickness of the deck slab",
+    r"t_{wc}": "Thickness of the wearing coat (road surfacing)", r"\gamma_c": "Unit weight of concrete",
+    r"\gamma_{wc}": "Unit weight of the wearing coat",
+    r"a_t": "Width of one track", r"l_t": "Length of one track touching the road",
+    r"u": "Spread of the track load across the traffic", r"v": "Spread of the track load along the traffic",
+    r"B": "Slab panel, short side (girder spacing)", r"L_p": "Slab panel, long side (cross girder spacing)",
+    r"m_1": "Pigeaud coefficient for the short span, track load",
+    r"m_2": "Pigeaud coefficient for the long span, track load",
+    r"m_{1d}": "Pigeaud coefficient for the short span, dead load",
+    r"m_{2d}": "Pigeaud coefficient for the long span, dead load",
+    r"I_s": "Impact factor for the slab", r"I_g": "Impact factor for the girders",
+    r"c_f": "Continuity factor (the slab runs over several girders)",
+    r"\mu": "Poisson's ratio of concrete", r"W_1": "Load on one track", r"W": "Total load of the vehicle",
+    r"W_d": "Total dead load on one slab panel",
+    r"M_{BL}": "Live load moment in the slab, short span", r"M_{LL}": "Live load moment in the slab, long span",
+    r"M_{BD}": "Dead load moment in the slab, short span", r"M_{LD}": "Dead load moment in the slab, long span",
+    r"M_u": "Design (ULS) bending moment", r"M_{uL}": "Design (ULS) moment in the slab, long span",
+    r"V_u": "Design (ULS) shear force",
+    r"d": "Effective depth: from the compression face to the centre of the tension steel",
+    r"d_L": "Effective depth for the upper (long span) bars", r"d_{req}": "Smallest effective depth needed",
+    r"c": "Clear concrete cover to the bars", r"\phi": "Bar diameter", r"\phi_L": "Diameter of the long span bars",
+    r"b": "Width of slab or beam considered", r"f_{ck}": "Characteristic compressive strength of concrete",
+    r"f_y": "Yield strength of the steel", r"f_{ctm}": "Mean tensile strength of concrete",
+    r"A_{st}": "Area of tension steel required", r"A_{st,L}": "Area of steel required, long span",
+    r"A_{s,min}": "Minimum steel area allowed by the code", r"A_{s}": "Area of steel actually provided",
+    r"A_b": "Area of one bar", r"s": "Spacing of the bars", r"s_L": "Spacing of the long span bars",
+    r"l_0": "Clear span of the slab between girder faces", r"b_{cg}": "Width of a cross girder",
+    r"a": "Distance of the load from the girder face", r"r_l": "Ratio of panel length to clear span",
+    r"\alpha": "Coefficient for effective width (code table, continuous slab)",
+    r"b_e": "Width of slab that helps carry the track", r"b_1": "Loaded length of the track including spread",
+    r"V_{BL}": "Live load shear in the slab", r"V_{BD}": "Dead load shear in the slab",
+    r"k": "Size factor for shear", r"\rho_1": "Steel ratio in the section (not more than 0.02)",
+    r"\nu_{min}": "Lowest shear strength allowed for by the code",
+    r"V_{Rd,c}": "Shear the concrete can carry without links", r"b_w": "Width of the girder rib",
+    r"\alpha_e": "Modular ratio (steel stiffness / concrete stiffness)",
+    r"E_s": "Modulus of elasticity of steel", r"E_c": "Modulus of elasticity of concrete",
+    r"x_e": "Depth of the compression zone under daily loads", r"\sigma_s": "Stress in the steel under daily loads",
+    r"e": "Eccentricity: distance of the vehicle centre from the bridge centre",
+    r"B_c": "Carriageway width", r"g_k": "Least clear gap between kerb and track", r"s_t": "Distance between the two tracks, c/c",
+    r"n_g": "Number of girders", r"x_i": "Distance of a girder from the bridge centre",
+    r"x_A": "Distance of the outer girder from the bridge centre", r"x_B": "Distance of the inner girder from the bridge centre",
+    r"R_A": "Share of the vehicle carried by the outer girder", r"R_B": "Share of the vehicle carried by the inner girder",
+    r"S_x": "Sum of the squares of the girder distances",
+    r"L": "Span, c/c of bearings", r"M_0": "Largest moment from the whole vehicle",
+    r"M_{L,A}": "Live load moment, outer girder", r"M_{L,B}": "Live load moment, inner girder",
+    r"P_A": "Track load reaching the outer girder", r"P_B": "Track load reaching the inner girder",
+    r"V_{L,A}": "Live load shear, outer girder", r"V_{L,B}": "Live load shear, inner girder",
+    r"c_s": "Clear slab width between the kerb and the outer girder face", r"w_r": "Weight of the railing per metre",
+    r"b_k": "Kerb width", r"h_k": "Kerb height above the slab",
+    r"g_{side}": "Load from kerb, railing and overhang on one side", r"b_m": "Deck width between the two side strips",
+    r"g_d": "Deck load carried by one girder", r"g_r": "Weight of the girder rib per metre",
+    r"D": "Overall depth of the girder", r"w": "Total dead load on one girder per metre",
+    r"D_{cg}": "Overall depth of a cross girder", r"P_{cg}": "Point load from each cross girder on a girder",
+    r"K_a": "Sum of half the distance from each cross girder to its nearer support",
+    r"a_i": "Distance of each cross girder from its nearer support",
+    r"n_c": "Number of cross girders between the supports",
+    r"M_D": "Dead load moment", r"V_D": "Dead load shear at the support",
+    r"M_{u,A}": "Design moment, outer girder", r"M_{u,B}": "Design moment, inner girder",
+    r"V_{u,A}": "Design shear, outer girder", r"V_{u,B}": "Design shear, inner girder",
+    r"c_e": "Distance from the soffit to the centre of the bars used in design",
+    r"b_f": "Effective width of slab acting as the girder flange",
+    r"b_{f1}": "Flange width gained on the first side", r"b_{f2}": "Flange width gained on the second side",
+    r"x_u": "Depth of the compression zone at ULS", r"n": "Number of bars", r"n_r": "Number of bar rows",
+    r"n_p": "Bars in one row", r"\phi_v": "Diameter of the links", r"h_g": "Clear gap between bar rows",
+    r"c_a": "Actual distance from the soffit to the centre of the bars",
+    r"z": "Lever arm for shear", r"f_{cd}": "Design compressive strength of concrete",
+    r"\nu_1": "Strength reduction factor for cracked concrete", r"C": "Crushing strength measure of the rib",
+    r"r": "Ratio of crushing strength to design shear", r"\cot\theta": "Slope of the concrete struts (flatter when larger)", r"\theta": "Angle of the concrete struts in the rib",
+    r"n_l": "Number of vertical link legs", r"A_{sw}": "Area of all vertical legs of one link set",
+    r"f_{ywd}": "Design strength of the links", r"s_{req}": "Largest link spacing that is strong enough",
+    r"\rho_{w,min}": "Minimum link steel ratio", r"s_{max}": "Largest link spacing the code allows",
+    r"s_v": "Link spacing provided",
+    r"g_{sl}": "Slab load on a cross girder per metre", r"g_{cg}": "Weight of a cross girder below the slab per metre",
+    r"w_{cg}": "Total dead load on a cross girder per metre", r"L_{cg}": "Length of a cross girder between the outer girders",
+    r"R_D": "Dead load reaction of one girder on the cross girder", r"P": "Load from one track on the cross girder",
+    r"z_1": "Distance from the outer girder to the first track", r"z_2": "Distance from the outer girder to the second track",
+    r"R_1": "Reaction of the outer girder", r"R_2": "Reaction of the second girder",
+    r"M_1": "Moment under the first track", r"M_2": "Moment under the second track",
+    r"M_L": "Live load moment including impact", r"V_L": "Live load shear including impact",
+    r"\eta_G": "Outer girder share from the grillage", r"\eta_r": "Courbon share divided by grillage share",
+}
+
+
+def num(v):
+    """Number as printed in the document: about 4 significant figures."""
+    v = float(v)
+    if v == 0:
+        return "0"
+    a = abs(v)
+    if a >= 10000:
+        return f"{v:.0f}"
+    dec = 1 if a >= 100 else 2 if a >= 10 else 3 if a >= 1 else 4 if a >= 0.01 else 6
+    s = f"{v:.{dec}f}"
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+class Part:
+    def __init__(self, letter, title, intro):
+        self.letter, self.title, self.intro, self.items = letter, title, intro, []
+
+    @property
+    def steps(self):
+        return [i for i in self.items if i["kind"] == "step"]
+
+
+class Builder:
+    def __init__(self, log):
+        self.log, self.parts, self.mismatch, self.used = log, [], [], {}
+
+    def part(self, letter, title, intro):
+        self.parts.append(Part(letter, title, intro))
+
+    def head(self, text):
+        self.parts[-1].items.append({"kind": "head", "text": text})
+
+    def step(self, title, why, sym, formula, sub, value, unit, where, ref="", note="", expect=None, verify=False):
+        """formula / sub are right-hand sides; the step prints  sym = formula = sub = value unit."""
+        p = self.parts[-1]
+        no = f"{p.letter}{len(p.steps) + 1}"
+        if expect is not None:
+            want = self.log.get(expect[1], expect[0]) if isinstance(expect, tuple) else expect
+            if abs(value - want) > 1e-3 * max(abs(want), 1e-9):
+                self.mismatch.append((no, title, value, want))
+        rows = []
+        for s, val, un in where:
+            rows.append((s, SYM[s], val if isinstance(val, str) else num(val), un))
+            self.used[s] = SYM[s]
+        if sym in SYM:
+            self.used[sym] = SYM[sym]
+        p.items.append({"kind": "step", "no": no, "title": title, "why": why, "sym": sym, "meaning": SYM.get(sym, ""),
+                        "formula": formula, "sub": sub, "value": num(value), "unit": unit, "where": rows,
+                        "ref": ref, "note": note, "verify": verify})
+        return value
+
+    def check(self, title, demand_sym, demand, cap_sym, cap, unit, ok_text, bad_text, ok=None):
+        ok = demand <= cap * (1 + 1e-9) if ok is None else ok
+        rel = r"\le" if demand <= cap else ">"
+        self.parts[-1].items.append({"kind": "check", "title": title, "ok": bool(ok), "demand": demand, "cap": cap,
+                                     "eq": ("" if demand_sym.isdigit() else f"{demand_sym} = ") + rf"{num(demand)} {rel} {cap_sym} = {num(cap)}",
+                                     "unit": unit, "text": ok_text if ok else bad_text})
+
+
+def bar_area(dia):
+    return math.pi * dia ** 2 / 4
+
+
+def _shear_vrdc(b, w_sym, w, d, As, fck, Vexp, per):
+    """Three steps shared by slab and girder: k, steel ratio, V_Rd,c."""
+    k = b.step("Size factor", "Deep members are a little weaker in shear for their size. This factor allows for that.",
+               "k", r"1 + \sqrt{\frac{200}{d}} \le 2", rf"1 + \sqrt{{\frac{{200}}{{{num(d)}}}}} = {num(1 + math.sqrt(200 / d))}",
+               min(1 + math.sqrt(200 / d), 2.0), "", [("d", d, "mm")], "IRC 112 Cl. 10.3.2")
+    rho = b.step("Steel ratio", "Tension steel holds cracks closed, which helps the concrete carry shear.",
+                 r"\rho_1", rf"\frac{{A_{{s}}}}{{{w_sym} d}} \le 0.02", rf"\frac{{{num(As)}}}{{{num(w)} \times {num(d)}}}",
+                 min(As / (w * d), 0.02), "", [("A_{s}", As, "mm²" + per), (w_sym, w, "mm"), ("d", d, "mm")], "IRC 112 Cl. 10.3.2")
+    vmin = 0.031 * k ** 1.5 * fck ** 0.5
+    v1 = 0.12 * k * (80 * rho * fck) ** 0.33
+    f1 = rf"0.12 k (80 \rho_1 f_{{ck}})^{{0.33}} {w_sym} d"
+    s1 = rf"0.12 \times {num(k)} \times (80 \times {num(rho)} \times {num(fck)})^{{0.33}} \times {num(w)} \times {num(d)} \times 10^{{-3}}"
+    wh = [("k", k, "–"), (r"\rho_1", rho, "–"), ("f_{ck}", fck, "N/mm²"), (w_sym, w, "mm"), ("d", d, "mm")]
+    note = f"The code also sets a lower limit, 0.031 k^1.5 √fck = {num(vmin)} N/mm². "
+    if v1 >= vmin:
+        note += f"The value used here is {num(v1)} N/mm², which is higher, so the limit does not govern."
+    else:
+        f1, s1 = rf"0.031 k^{{1.5}} \sqrt{{f_{{ck}}}} {w_sym} d", rf"0.031 \times {num(k)}^{{1.5}} \times \sqrt{{{num(fck)}}} \times {num(w)} \times {num(d)} \times 10^{{-3}}"
+        note += f"The main formula gives only {num(v1)} N/mm², so the lower limit is used."
+        wh.pop(1)
+    return b.step("Shear strength of the concrete", "How much shear the section can carry with no links at all.",
+                  "V_{Rd,c}", f1, s1, max(v1, vmin) * w * d / 1e3, "kN" + per, wh, "IRC 112 Cl. 10.3.2", note, Vexp)
+
+
+def _steel(b, label, sym, msym, M, wsym, w, dsym, d, fck, fy, expect, per):
+    """Required steel (closed form) and code minimum; returns the larger."""
+    root = 1 - 4 / 0.87 * M * 1e6 / (fck * w * d * d)
+    A = w * d * fck / (2 * fy) * (1 - math.sqrt(root))
+    fctm = irc.fctm(fck)
+    amin = max(0.26 * fctm / fy * w * d, 0.0013 * w * d)
+    b.step(f"Steel needed for bending, {label}",
+           "The steel on the tension side must balance the bending moment. This is the beam formula "
+           "Mu = 0.87 fy Ast d (1 − Ast fy / (b d fck)) solved for the steel area.",
+           sym, rf"\frac{{{wsym} {dsym} f_{{ck}}}}{{2 f_y}} \left(1 - \sqrt{{1 - \frac{{4.598 {msym}}}{{f_{{ck}} {wsym} {dsym}^{{2}}}}}}\right)",
+           rf"\frac{{{num(w)} \times {num(d)} \times {num(fck)}}}{{2 \times {num(fy)}}} \left(1 - \sqrt{{1 - {num(4.598 * M * 1e6 / (fck * w * d * d))}}}\right)",
+           A, "mm²" + per, [(msym, M, "kN·m" + per), (wsym, w, "mm"), (dsym, d, "mm"), ("f_{ck}", fck, "N/mm²"), ("f_y", fy, "N/mm²")],
+           "IRC 112 Cl. 8.2 (rectangular stress block, as in the textbook)",
+           f"Inside the root: 4.598 × {num(M)} × 10⁶ / ({num(fck)} × {num(w)} × {num(d)}²) = {num(4.598 * M * 1e6 / (fck * w * d * d))}.",
+           expect=None if A < amin else expect)
+    return A
+
+
+def _min_steel(b, wsym, w, dsym, d, fck, fy, A, expect, per):
+    fctm = irc.fctm(fck)
+    b.step("Mean tensile strength of concrete", "Needed for the minimum steel rule in the next step.", "f_{ctm}",
+           r"0.259 f_{ck}^{2/3}", rf"0.259 \times {num(fck)}^{{2/3}}", fctm, "N/mm²", [("f_{ck}", fck, "N/mm²")], "IRC 112 Table 6.5")
+    a1, a2 = 0.26 * fctm / fy * w * d, 0.0013 * w * d
+    amin = b.step("Minimum steel", "A small amount of steel is always required, so the member never fails suddenly when it first cracks.",
+                  "A_{s,min}", rf"0.26 \frac{{f_{{ctm}}}}{{f_y}} {wsym} {dsym} \ge 0.0013 {wsym} {dsym}",
+                  rf"0.26 \times \frac{{{num(fctm)}}}{{{num(fy)}}} \times {num(w)} \times {num(d)}" if a1 >= a2 else rf"0.0013 \times {num(w)} \times {num(d)}",
+                  max(a1, a2), "mm²" + per, [("f_{ctm}", fctm, "N/mm²"), ("f_y", fy, "N/mm²"), (wsym, w, "mm"), (dsym, d, "mm")],
+                  "IRC 112 Cl. 16.5.1.1",
+                  f"The steel needed for bending is {num(A)} mm², " + ("which is more, so bending governs." if A >= max(a1, a2) else "which is less, so this minimum governs."),
+                  expect=expect if A < max(a1, a2) else None)
+    return max(A, amin)
+
+
+def _links(b, Vsym, V, bw, d, fck, fy, legs, dia, exp_cot, exp_sreq, exp_sv):
+    z = b.step("Lever arm", "The distance between the compression at the top and the steel at the bottom.", "z", "0.9 d",
+               rf"0.9 \times {num(d)}", 0.9 * d, "mm", [("d", d, "mm")], "IRC 112 Cl. 10.3.3.2")
+    fcd = b.step("Design strength of concrete", "The strength reduced by the code's safety factor of 1.5.", "f_{cd}",
+                 r"\frac{0.67 f_{ck}}{1.5}", rf"\frac{{0.67 \times {num(fck)}}}{{1.5}}", 0.67 * fck / 1.5, "N/mm²",
+                 [("f_{ck}", fck, "N/mm²")], "IRC 112 Cl. 6.4.2.8")
+    nu = b.step("Reduction for cracked concrete", "Concrete in the rib is cracked by shear, so its full strength cannot be used.",
+                r"\nu_1", r"0.6 \left(1 - \frac{f_{ck}}{310}\right)", rf"0.6 \left(1 - \frac{{{num(fck)}}}{{310}}\right)",
+                0.6 * (1 - fck / 310), "", [("f_{ck}", fck, "N/mm²")], "IRC 112 Cl. 10.3.3.2", verify=True)
+    C = b.step("Crushing strength measure of the rib", "The sloping concrete struts in the rib must not crush.", "C",
+               r"b_w z \nu_1 f_{cd}", rf"{num(bw)} \times {num(z)} \times {num(nu)} \times {num(fcd)} \times 10^{{-3}}",
+               bw * z * nu * fcd / 1e3, "kN", [("b_w", bw, "mm"), ("z", z, "mm"), (r"\nu_1", nu, "–"), ("f_{cd}", fcd, "N/mm²")], "IRC 112 Cl. 10.3.3.2")
+    r = b.step("Ratio of crushing strength to shear", "If this is below 2, the rib crushes whatever links are used, and the section must be made bigger.",
+               "r", rf"\frac{{C}}{{{Vsym}}}", rf"\frac{{{num(C)}}}{{{num(V)}}}", C / V, "", [("C", C, "kN"), (Vsym, V, "kN")], "IRC 112 Cl. 10.3.3.2")
+    if r < 2:
+        b.check("Rib crushing", "2", 2.0, "r", r, "", "", "The rib would crush in shear. Increase the girder width or depth, "
+                "or use stronger concrete. No link spacing is given.", ok=False)
+        return None
+    raw = (r + math.sqrt(r * r - 4)) / 2
+    cot = b.step("Slope of the struts", "A flatter strut crosses more links, so fewer links are needed. The code allows a cot θ from 1 to 2.5.",
+                 r"\cot\theta", r"\frac{r + \sqrt{r^{2} - 4}}{2} \le 2.5", rf"\frac{{{num(r)} + \sqrt{{{num(r)}^{{2}} - 4}}}}{{2}} = {num(raw)}",
+                 min(2.5, raw), "", [("r", r, "–"), (r"\theta", num(math.degrees(math.atan(1 / min(2.5, raw)))), "degrees")],
+                 "IRC 112 Cl. 10.3.3.2", expect=exp_cot, verify=True)
+    ab = bar_area(dia)
+    Asw = b.step("Steel in one set of links", "All the vertical legs that cross a crack work together.", "A_{sw}",
+                 r"n_l \frac{\pi \phi_v^{2}}{4}", rf"{legs} \times \frac{{\pi \times {num(dia)}^{{2}}}}{{4}}", legs * ab, "mm²",
+                 [("n_l", legs, "legs"), (r"\phi_v", dia, "mm")])
+    fyw = b.step("Design strength of the links", "The steel strength reduced by its safety factor of 1.15.", "f_{ywd}", "0.87 f_y",
+                 rf"0.87 \times {num(fy)}", 0.87 * fy, "N/mm²", [("f_y", fy, "N/mm²")], "IRC 112 Cl. 10.3.3.2", verify=True)
+    sreq = b.step("Link spacing needed for strength", "The links must carry the whole design shear, with no help from the concrete.", "s_{req}",
+                  rf"\frac{{A_{{sw}} z f_{{ywd}} \cot\theta}}{{{Vsym}}}",
+                  rf"\frac{{{num(Asw)} \times {num(z)} \times {num(fyw)} \times {num(cot)}}}{{{num(V)} \times 10^{{3}}}}",
+                  Asw * z * fyw * cot / (V * 1e3), "mm",
+                  [("A_{sw}", Asw, "mm²"), ("z", z, "mm"), ("f_{ywd}", fyw, "N/mm²"), (r"\cot\theta", cot, "–"), (Vsym, V, "kN")],
+                  "IRC 112 Cl. 10.3.3.2", expect=exp_sreq, verify=True)
+    rmin = b.step("Minimum link steel ratio", "Some links are always needed, however small the shear.", r"\rho_{w,min}",
+                  r"\frac{0.072 \sqrt{f_{ck}}}{f_y}", rf"\frac{{0.072 \times \sqrt{{{num(fck)}}}}}{{{num(fy)}}}", 0.072 * math.sqrt(fck) / fy, "",
+                  [("f_{ck}", fck, "N/mm²"), ("f_y", fy, "N/mm²")], "IRC 112 Cl. 16.5.2")
+    smax = b.step("Largest link spacing allowed", "Links must be close enough for every possible crack to cross at least one. The smaller limit applies.",
+                  "s_{max}", r"\min\left(0.75 d, \frac{A_{sw}}{\rho_{w,min} b_w}\right)",
+                  rf"\min\left(0.75 \times {num(d)}, \frac{{{num(Asw)}}}{{{num(rmin)} \times {num(bw)}}}\right)",
+                  min(0.75 * d, Asw / (rmin * bw)), "mm", [("d", d, "mm"), ("A_{sw}", Asw, "mm²"), (r"\rho_{w,min}", rmin, "–"), ("b_w", bw, "mm")],
+                  "IRC 112 Cl. 16.5.2")
+    return b.step("Link spacing provided", "The smaller of the two limits, rounded down to a 25 mm step that is easy to build.", "s_v",
+                  r"\min(s_{req}, s_{max})", rf"\min({num(sreq)}, {num(smax)})", math.floor(min(sreq, smax) / 25) * 25, "mm",
+                  [("s_{req}", sreq, "mm"), ("s_{max}", smax, "mm")], note=f"Provide {num(dia)} mm {legs}-legged links.", expect=exp_sv)
+
+
+def build_document(inp, res):
+    s, g, c, gr, log = res["slab"], res["girders"], res["cross"], res["grillage"], res["log"]
+    b = Builder(log)
+    fck, fy, gc = inp.fck, inp.fyk, inp.gamma_concrete
+    t, wc, L = inp.slab_thickness, inp.wearing_coat, inp.span
+    W, W1, lt, aw, st = AA["total_load"], AA["total_load"] / 2, AA["track_length"], AA["track_width"], AA["track_cc"]
+    B, Lp, bw = inp.girder_spacing, inp.cross_girder_spacing, inp.girder_width
+    xs, ng = inp.girder_positions(), inp.n_girders
+    DS, MG, CG = "Deck slab", "Main girders", "Cross girders"
+    lf = "IRC 6 Annex B, Table B.2"
+
+    # ============================================================ slab ====
+    b.part("A", "Deck slab", "The deck slab is the concrete surface the vehicle drives on. It rests on the main girders and cross girders, "
+           "which divide it into panels. We design one panel, for a strip 1 m wide.")
+    b.head("Loads on the slab")
+    g_ = b.step("Weight of the slab and surfacing", "The slab must first carry its own weight and the road surfacing on top.", "g",
+                r"t \gamma_c + t_{wc} \gamma_{wc}", rf"{num(t)} \times {num(gc)} + {num(wc)} \times {num(inp.gamma_wc)}",
+                t * gc + wc * inp.gamma_wc, "kN/m²", [("t", t, "m"), (r"\gamma_c", gc, "kN/m³"), ("t_{wc}", wc, "m"), (r"\gamma_{wc}", inp.gamma_wc, "kN/m³")], expect=(DS, "g"))
+    u = b.step("Spread of the track across the traffic", "The load spreads out at 45° through the surfacing before it reaches the slab.", "u",
+               r"a_t + 2 t_{wc}", rf"{num(aw)} + 2 \times {num(wc)}", aw + 2 * wc, "m", [("a_t", aw, "m"), ("t_{wc}", wc, "m")], "IRC 112 Annexure B-3", expect=(DS, "u"))
+    v = b.step("Spread of the track along the traffic", "The same spreading, in the direction of travel.", "v", r"l_t + 2 t_{wc}",
+               rf"{num(lt)} + 2 \times {num(wc)}", lt + 2 * wc, "m", [("l_t", lt, "m"), ("t_{wc}", wc, "m")], "IRC 112 Annexure B-3", expect=(DS, "v"))
+    b.head("Bending moments from the vehicle")
+    m1, m2 = pigeaud(B, Lp, u, v)
+    pw = [("u", u, "m"), ("v", v, "m"), ("B", B, "m"), ("L_p", Lp, "m")]
+    why = ("A panel held on four sides bends both ways. Pigeaud's coefficient says what fraction of the load becomes bending moment. "
+           "It depends only on the shape of the panel and of the loaded patch.")
+    ps = lambda a_, b_: rf"f\left(\frac{{{num(a_)}}}{{{num(B)}}}, \frac{{{num(b_)}}}{{{num(Lp)}}}, \frac{{{num(B)}}}{{{num(Lp)}}}\right)"
+    pf = r"f\left(\frac{u}{B}, \frac{v}{L_p}, \frac{B}{L_p}\right)"
+    pn = "Found by computer from plate theory (Navier series, load at the panel centre). By hand it is read from Pigeaud's curves."
+    b.step("Pigeaud coefficient, short span", why, "m_1", pf, ps(u, v), m1, "", pw, "Pigeaud's method", pn, (DS, "m_1"))
+    b.step("Pigeaud coefficient, long span", "The same, for bending along the bridge.", "m_2", pf, ps(u, v), m2, "", pw, "Pigeaud's method", pn, (DS, "m_2"))
+    Is = b.step("Impact factor for the slab", "A moving vehicle bounces, so it pushes harder than a parked one. For tracked vehicles and spans up to 5 m the code adds 25%, "
+                "falling to 10% at 9 m.", "I_s", "0.25" if B <= 5 else r"0.25 - (B - 5) \frac{0.15}{4}", "0.25" if B <= 5 else rf"0.25 - ({num(B)} - 5) \times 0.0375",
+                irc.impact_tracked(B), "", [("B", B, "m")], "IRC 6 Cl. 208.2", expect=(DS, "I_s"))
+    mw = lambda p, q, P, Q: [("I_s", Is, "–"), ("c_f", 0.8, "–"), ("W_1", W1, "kN"), (p, P, "–"), (q, Q, "–"), (r"\mu", 0.15, "–")]
+    MBL = b.step("Vehicle moment, short span", "One 350 kN track stands at the middle of the panel. The factor 0.8 allows for the slab being continuous over the girders.", "M_{BL}",
+                 r"(1 + I_s) c_f W_1 (m_1 + \mu m_2)", rf"(1 + {num(Is)}) \times 0.8 \times {num(W1)} \times ({num(m1)} + 0.15 \times {num(m2)})",
+                 (1 + Is) * 0.8 * W1 * (m1 + 0.15 * m2), "kN·m/m", mw("m_1", "m_2", m1, m2), expect=(DS, "M_{BL}"))
+    MLL = b.step("Vehicle moment, long span", "The same track, for bending along the bridge.", "M_{LL}",
+                 r"(1 + I_s) c_f W_1 (m_2 + \mu m_1)", rf"(1 + {num(Is)}) \times 0.8 \times {num(W1)} \times ({num(m2)} + 0.15 \times {num(m1)})",
+                 (1 + Is) * 0.8 * W1 * (m2 + 0.15 * m1), "kN·m/m", mw("m_1", "m_2", m1, m2), expect=(DS, "M_{LL}"))
+    b.head("Bending moments from dead load")
+    Wd = b.step("Dead load on one panel", "The weight per square metre times the panel area.", "W_d", r"g B L_p", rf"{num(g_)} \times {num(B)} \times {num(Lp)}", g_ * B * Lp, "kN",
+                [("g", g_, "kN/m²"), ("B", B, "m"), ("L_p", Lp, "m")])
+    d1, d2 = pigeaud(B, Lp, B, Lp)
+    b.step("Pigeaud coefficient, short span, dead load", "Dead load covers the whole panel, so the loaded patch is the panel itself.", "m_{1d}",
+           r"f\left(1, 1, \frac{B}{L_p}\right)", rf"f\left(1, 1, \frac{{{num(B)}}}{{{num(Lp)}}}\right)", d1, "", pw[2:], "Pigeaud's method", expect=(DS, "m_{1d}"))
+    b.step("Pigeaud coefficient, long span, dead load", "The same, for bending along the bridge.", "m_{2d}",
+           r"f\left(1, 1, \frac{B}{L_p}\right)", rf"f\left(1, 1, \frac{{{num(B)}}}{{{num(Lp)}}}\right)", d2, "", pw[2:], "Pigeaud's method", expect=(DS, "m_{2d}"))
+    dw = [("c_f", 0.8, "–"), ("W_d", Wd, "kN"), ("m_{1d}", d1, "–"), ("m_{2d}", d2, "–"), (r"\mu", 0.15, "–")]
+    MBD = b.step("Dead load moment, short span", "The same formula as for the vehicle, but with no impact because dead load does not move.", "M_{BD}",
+                 r"c_f W_d (m_{1d} + \mu m_{2d})", rf"0.8 \times {num(Wd)} \times ({num(d1)} + 0.15 \times {num(d2)})", 0.8 * Wd * (d1 + .15 * d2), "kN·m/m", dw, expect=(DS, "M_{BD}"))
+    MLD = b.step("Dead load moment, long span", "The same, along the bridge.", "M_{LD}", r"c_f W_d (m_{2d} + \mu m_{1d})",
+                 rf"0.8 \times {num(Wd)} \times ({num(d2)} + 0.15 \times {num(d1)})", 0.8 * Wd * (d2 + .15 * d1), "kN·m/m", dw, expect=(DS, "M_{LD}"))
+    b.head("Design moments")
+    Mu = b.step("Design moment, short span", "Loads are increased by safety factors: 1.35 on dead load and 1.5 on the vehicle, which is less certain.", "M_u",
+                r"1.35 M_{BD} + 1.5 M_{BL}", rf"1.35 \times {num(MBD)} + 1.5 \times {num(MBL)}", 1.35 * MBD + 1.5 * MBL, "kN·m/m",
+                [("M_{BD}", MBD, "kN·m/m"), ("M_{BL}", MBL, "kN·m/m")], lf, expect=(DS, "M_u"))
+    MuL = b.step("Design moment, long span", "The same safety factors.", "M_{uL}", r"1.35 M_{LD} + 1.5 M_{LL}", rf"1.35 \times {num(MLD)} + 1.5 \times {num(MLL)}",
+                 1.35 * MLD + 1.5 * MLL, "kN·m/m", [("M_{LD}", MLD, "kN·m/m"), ("M_{LL}", MLL, "kN·m/m")], lf, expect=(DS, "M_{uL}"))
+    b.head("Slab depth and steel")
+    ph = inp.slab_bar_mm
+    d = b.step("Effective depth", "Only the depth down to the centre of the steel works in bending.", "d", r"t - c - \frac{\phi}{2}",
+               rf"{num(t * 1000)} - {num(inp.slab_cover_mm)} - \frac{{{num(ph)}}}{{2}}", t * 1000 - inp.slab_cover_mm - ph / 2, "mm",
+               [("t", t * 1000, "mm"), ("c", inp.slab_cover_mm, "mm"), (r"\phi", ph, "mm")], expect=(DS, "d"))
+    dreq = b.step("Depth needed", "The slab must be deep enough for the steel to yield before the concrete crushes, so there is warning before failure.", "d_{req}",
+                  r"\sqrt{\frac{M_u}{0.138 f_{ck} b}}", rf"\sqrt{{\frac{{{num(Mu)} \times 10^{{6}}}}{{0.138 \times {num(fck)} \times 1000}}}}", math.sqrt(Mu * 1e6 / (0.138 * fck * 1000)), "mm",
+                  [("M_u", Mu, "kN·m/m"), ("f_{ck}", fck, "N/mm²"), ("b", 1000, "mm")], "Balanced section, as in the textbook",
+                  "" if fy == 415 else "The factor 0.138 belongs to Fe 415 steel. For Fe 500 it is about 0.133, which needs roughly 2% more depth.", (DS, "d_{req}"), True)
+    b.check("Is the slab deep enough?", "d_{req}", dreq, "d", d, "mm", "The slab is deep enough.", "The slab is too shallow. Increase its thickness.")
+    A = _steel(b, "short span", "A_{st}", "M_u", Mu, "b", 1000, "d", d, fck, fy, (DS, "A_{st}"), "/m")
+    Areq = _min_steel(b, "b", 1000, "d", d, fck, fy, A, (DS, "A_{st}"), "/m")
+    ab = b.step("Area of one bar", "Used to turn a steel area into a bar spacing.", "A_b", r"\frac{\pi \phi^{2}}{4}", rf"\frac{{\pi \times {num(ph)}^{{2}}}}{{4}}", bar_area(ph), "mm²", [(r"\phi", ph, "mm")])
+    note = [x for x in log.steps if x.section == DS and x.symbol == "A_{s,prov}"][0].note
+    note = note[note.find("(") + 1:note.rfind(")")]
+    As = b.step("Steel provided, short span", f"Bars of {num(ph)} mm are placed every {num(s['spacing'])} mm across the girders.", "A_{s}",
+                r"\frac{1000 A_b}{s}", rf"\frac{{1000 \times {num(ab)}}}{{{num(s['spacing'])}}}", 1000 * ab / s["spacing"], "mm²/m",
+                [("A_b", ab, "mm²"), ("s", s["spacing"], "mm")], note=note[:1].upper() + note[1:] + ".", expect=(DS, "A_{s,prov}"))
+    b.check("Is there enough bending steel?", "A_{st}", Areq, "A_{s}", As, "mm²/m", "The steel provided is enough.", "Not enough steel. Reduce the bar spacing.")
+    dL = b.step("Effective depth, long span", f"The long span bars ({s['long_bar']} mm) sit on top of the short span bars, so they work at a smaller depth.", "d_L",
+                r"d - \frac{\phi}{2} - \frac{\phi_L}{2}", rf"{num(d)} - \frac{{{num(ph)}}}{{2}} - \frac{{10}}{{2}}", d - ph / 2 - 5, "mm", [("d", d, "mm"), (r"\phi", ph, "mm"), (r"\phi_L", 10, "mm")])
+    AL = _steel(b, "long span", "A_{st,L}", "M_{uL}", MuL, "b", 1000, "d_L", dL, fck, fy, (DS, "A_{stL}"), "/m")
+    aminL = irc.as_min(fck, fy, 1000, dL)
+    ALr = max(AL, aminL)
+    b.step("Bar spacing, long span", "The spacing that gives the required area, rounded down to 10 mm and not more than 250 mm.", "s_L", r"\frac{1000 A_b}{A_{st,L}} \le 250",
+           rf"\frac{{1000 \times {num(bar_area(10))}}}{{{num(ALr)}}} = {num(1000 * bar_area(10) / ALr)}", min(math.floor(1000 * bar_area(10) / ALr / 10) * 10, 250), "mm",
+           [("A_b", bar_area(10), "mm²"), ("A_{st,L}", ALr, "mm²/m")], note="" if AL >= aminL else f"The minimum steel for this depth, {num(aminL)} mm²/m, governs.", expect=s["long_spacing"])
+    b.head("Shear in the slab")
+    l0 = b.step("Clear span of the slab", "The slab spans between the faces of the girders.", "l_0", r"B - b_w", rf"{num(B)} - {num(bw)}", B - bw, "m", [("B", B, "m"), ("b_w", bw, "m")])
+    a = b.step("Position of the track for the largest shear", "Shear is largest with the track close to a girder. The track stands so that its spread load just touches the girder face.", "a",
+               r"\frac{a_t + 2 (t_{wc} + t)}{2}", rf"\frac{{{num(aw)} + 2 \times ({num(wc)} + {num(t)})}}{{2}}", (aw + 2 * (wc + t)) / 2, "m", [("a_t", aw, "m"), ("t_{wc}", wc, "m"), ("t", t, "m")])
+    rl = b.step("Panel shape ratio", "Used to look up the next coefficient.", "r_l", r"\frac{L_p - b_{cg}}{l_0}", rf"\frac{{{num(Lp)} - {num(inp.cross_girder_width)}}}{{{num(l0)}}}",
+                (Lp - inp.cross_girder_width) / l0, "", [("L_p", Lp, "m"), ("b_{cg}", inp.cross_girder_width, "m"), ("l_0", l0, "m")])
+    al = b.step("Effective width coefficient", "Read from the code table for a slab continuous over its supports.", r"\alpha", r"\text{table value at } r_l", rf"\text{{table value at }} {num(rl)}",
+                irc.alpha_continuous(rl), "", [("r_l", rl, "–")], "IRC 112 Annexure B-3, Cl. B3.2", expect=(DS, r"\alpha"), verify=True)
+    be = b.step("Width of slab that carries the track", "The slab beside the track helps too, so the load is shared over more than the track length.", "b_e",
+                r"\alpha a \left(1 - \frac{a}{l_0}\right) + b_1", rf"{num(al)} \times {num(a)} \times \left(1 - \frac{{{num(a)}}}{{{num(l0)}}}\right) + {num(v)}",
+                al * a * (1 - a / l0) + v, "m", [(r"\alpha", al, "–"), ("a", a, "m"), ("l_0", l0, "m"), ("b_1", v, "m")], "IRC 112 Annexure B-3, Cl. B3.2", expect=(DS, "b_{eff}"))
+    VBL = b.step("Vehicle shear", "The track load per metre of slab, times the part that goes to the nearer girder.", "V_{BL}",
+                 r"(1 + I_s) \frac{W_1}{b_e} \times \frac{l_0 - a}{l_0}", rf"(1 + {num(Is)}) \times \frac{{{num(W1)}}}{{{num(be)}}} \times \frac{{{num(l0)} - {num(a)}}}{{{num(l0)}}}",
+                 (1 + Is) * W1 / be * (l0 - a) / l0, "kN/m", [("I_s", Is, "–"), ("W_1", W1, "kN"), ("b_e", be, "m"), ("l_0", l0, "m"), ("a", a, "m")], expect=(DS, "V_{BL}"))
+    VBD = b.step("Dead load shear", "Half of the dead load goes to each girder.", "V_{BD}", r"\frac{g l_0}{2}", rf"\frac{{{num(g_)} \times {num(l0)}}}{{2}}", g_ * l0 / 2, "kN/m",
+                 [("g", g_, "kN/m²"), ("l_0", l0, "m")], expect=(DS, "V_{BD}"))
+    Vu = b.step("Design shear", "The same safety factors as for bending.", "V_u", r"1.35 V_{BD} + 1.5 V_{BL}", rf"1.35 \times {num(VBD)} + 1.5 \times {num(VBL)}", 1.35 * VBD + 1.5 * VBL, "kN/m",
+                [("V_{BD}", VBD, "kN/m"), ("V_{BL}", VBL, "kN/m")], lf, expect=(DS, "V_u"))
+    VRs = _shear_vrdc(b, "b", 1000, d, As, fck, (DS, "V_{Rd,c}"), "/m")
+    b.check("Is the slab safe in shear without links?", "V_u", Vu, "V_{Rd,c}", VRs, "kN/m", "The slab is safe in shear, so no links are needed.",
+            "The slab is NOT safe in shear. Make it thicker or place the main bars closer together.")
+    b.head("Crack control")
+    ae = b.step("Modular ratio", "Steel is much stiffer than concrete, so it takes a larger share of the force.", r"\alpha_e", r"\frac{E_s}{E_c}", rf"\frac{{{num(inp.Es_gpa)}}}{{{num(inp.Ec_gpa)}}}",
+                inp.Es_gpa / inp.Ec_gpa, "", [("E_s", inp.Es_gpa, "GPa"), ("E_c", inp.Ec_gpa, "GPa")])
+    q = ae * As / 1000
+    xe = b.step("Depth of the compression zone in daily use", "Found by balancing the concrete in compression against the steel in tension.", "x_e",
+                r"\frac{\alpha_e A_{s}}{b} \left(\sqrt{1 + \frac{2 b d}{\alpha_e A_{s}}} - 1\right)",
+                rf"\frac{{{num(ae)} \times {num(As)}}}{{1000}} \left(\sqrt{{1 + \frac{{2 \times 1000 \times {num(d)}}}{{{num(ae)} \times {num(As)}}}}} - 1\right)",
+                q * (math.sqrt(1 + 2 * d / q) - 1), "mm", [(r"\alpha_e", ae, "–"), ("A_{s}", As, "mm²/m"), ("b", 1000, "mm"), ("d", d, "mm")], expect=(DS, "x"))
+    sg = b.step("Steel stress in daily use", "High steel stress means wide cracks. Here the loads are used without safety factors.", r"\sigma_s", r"\frac{M_{BD} + M_{BL}}{A_{s} (d - x_e / 3)}",
+                rf"\frac{{({num(MBD)} + {num(MBL)}) \times 10^{{6}}}}{{{num(As)} \times ({num(d)} - {num(xe)} / 3)}}", (MBD + MBL) * 1e6 / (As * (d - xe / 3)), "N/mm²",
+                [("M_{BD}", MBD, "kN·m/m"), ("M_{BL}", MBL, "kN·m/m"), ("A_{s}", As, "mm²/m"), ("d", d, "mm"), ("x_e", xe, "mm")], "IRC 112 Cl. 12.2.2", expect=(DS, r"\sigma_s"))
+    b.check("Is the steel stress acceptable?", r"\sigma_s", sg, "0.8 f_y", 0.8 * fy, "N/mm²", "The stress is within the limit.", "The stress is too high. Add more steel.")
+    dmax, smax = irc.crack_limits(sg)
+    b.check("Are the bars small enough to keep cracks within 0.3 mm?", r"\phi", ph, r"\phi_{max}", dmax, "mm", "The bar size is within the limit (IRC 112 Table 12.2, VERIFY).", "The bars are too large for this stress. Use smaller bars closer together.")
+    b.check("Are the bars close enough to keep cracks within 0.3 mm?", "s", s["spacing"], "s_{limit}", smax, "mm", "The spacing is within the limit (IRC 112 Table 12.3, VERIFY).", "The bars are too far apart for this stress. Reduce the spacing.")
+
+    # ========================================================= girders ====
+    b.part("B", "Main girders", "The main girders are the long T-shaped beams that carry the deck from one support to the other. First we find how much of the vehicle each girder "
+           "carries, then its moment and shear, and then its steel. All girders are given the steel of the worst case.")
+    b.head("How the vehicle is shared between the girders")
+    e = b.step("Eccentricity of the vehicle", "The outer girder is loaded most when the vehicle is as close to the kerb as the code allows.", "e",
+               r"\frac{B_c}{2} - g_k - \frac{a_t}{2} - \frac{s_t}{2}", rf"\frac{{{num(inp.carriageway)}}}{{2}} - {num(AA['clearance_kerb'])} - \frac{{{num(aw)}}}{{2}} - \frac{{{num(st)}}}{{2}}",
+               inp.carriageway / 2 - AA["clearance_kerb"] - aw / 2 - st / 2, "m", [("B_c", inp.carriageway, "m"), ("g_k", AA["clearance_kerb"], "m"), ("a_t", aw, "m"), ("s_t", st, "m")], "IRC 6 Cl. 204.1", expect=(MG, "e"))
+    Sx = b.step("Sum of squared girder distances", "Needed in Courbon's formula.", "S_x", r"\sum x_i^{2}", " + ".join(rf"{num(abs(x))}^{{2}}" for x in xs), sum(x * x for x in xs), "m²",
+                [("x_i", ", ".join(num(x) for x in xs), "m")])
+    xA, xB = abs(xs[0]), abs(xs[1])
+    cw = "Courbon's method treats the deck as a stiff board on springs. A load off centre pushes the near side down more."
+    RA = b.step("Share of the outer girder", cw, "R_A", r"\frac{1}{n_g} + \frac{e x_A}{S_x}", rf"\frac{{1}}{{{ng}}} + \frac{{{num(e)} \times {num(xA)}}}{{{num(Sx)}}}", 1 / ng + e * xA / Sx, "",
+                [("n_g", ng, "–"), ("e", e, "m"), ("x_A", xA, "m"), ("S_x", Sx, "m²")], "Courbon's method", expect=(MG, "R_A"))
+    RB = b.step("Share of the inner girder", "The same formula for the next girder.", "R_B", r"\frac{1}{n_g} + \frac{e x_B}{S_x}", rf"\frac{{1}}{{{ng}}} + \frac{{{num(e)} \times {num(xB)}}}{{{num(Sx)}}}",
+                1 / ng + e * xB / Sx, "", [("n_g", ng, "–"), ("e", e, "m"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method", expect=(MG, "R_B"))
+    rt = L / inp.carriageway
+    b.check("Is Courbon's method suitable here?", r"2", 2.0, r"L / B_c", rt, "", "The span-to-width ratio is between 2 and 4, so the method applies.",
+            "The span-to-width ratio is outside 2 to 4. Rely on the grillage result in Part D instead.", ok=2 <= rt <= 4)
+    b.head("Bending moment from the vehicle")
+    Ig = b.step("Impact factor for the girders", "For tracked vehicles the code adds 10% for spans of 9 m and more.", "I_g", "0.10", "0.10", irc.impact_tracked(L), "", [("L", L, "m")], "IRC 6 Cl. 208.2", expect=(MG, "I_g"))
+    M0 = b.step("Moment from the whole vehicle", "The moment is largest with the vehicle at mid-span. The load is spread over the 3.6 m track length, which lowers it slightly.", "M_0",
+                r"W \left(\frac{L}{4} - \frac{l_t}{8}\right)", rf"{num(W)} \times \left(\frac{{{num(L)}}}{{4}} - \frac{{{num(lt)}}}{{8}}\right)", W * (L / 4 - lt / 8), "kN·m",
+                [("W", W, "kN"), ("L", L, "m"), ("l_t", lt, "m")], expect=(MG, "M_{LL,0}"))
+    MA = b.step("Vehicle moment, outer girder", "The whole moment, increased for impact, times the girder's share.", "M_{L,A}", r"M_0 (1 + I_g) R_A", rf"{num(M0)} \times (1 + {num(Ig)}) \times {num(RA)}",
+                M0 * (1 + Ig) * RA, "kN·m", [("M_0", M0, "kN·m"), ("I_g", Ig, "–"), ("R_A", RA, "–")], expect=(MG, "M_{L,A}"))
+    MB = b.step("Vehicle moment, inner girder", "The same for the inner girder.", "M_{L,B}", r"M_0 (1 + I_g) R_B", rf"{num(M0)} \times (1 + {num(Ig)}) \times {num(RB)}",
+                M0 * (1 + Ig) * RB, "kN·m", [("M_0", M0, "kN·m"), ("I_g", Ig, "–"), ("R_B", RB, "–")], expect=(MG, "M_{L,B}"))
+    b.head("Shear force from the vehicle")
+    PB = b.step("Track load on the inner girder", "For shear the vehicle stands at the support, where Courbon's method does not hold. One track is placed right over the inner girder. "
+                "The second is shared between the two girders beside it, like a plank on two supports.", "P_B", r"W_1 \left(1 + \frac{B - s_t}{B}\right)",
+                rf"{num(W1)} \times \left(1 + \frac{{{num(B)} - {num(st)}}}{{{num(B)}}}\right)", W1 * (1 + (B - st) / B), "kN", [("W_1", W1, "kN"), ("B", B, "m"), ("s_t", st, "m")], "Lever rule")
+    PA = b.step("Track load on the outer girder", "The rest of the second track.", "P_A", r"W_1 \frac{s_t}{B}", rf"{num(W1)} \times \frac{{{num(st)}}}{{{num(B)}}}", W1 * st / B, "kN",
+                [("W_1", W1, "kN"), ("s_t", st, "m"), ("B", B, "m")], "Lever rule")
+    lf2 = r"\frac{L - l_t / 2}{L}"
+    ls = rf"\frac{{{num(L)} - {num(lt)} / 2}}{{{num(L)}}}"
+    VLB = b.step("Vehicle shear, inner girder", "The centre of the vehicle is half a track length from the support, so almost all the load goes to that support.", "V_{L,B}", rf"(1 + I_g) P_B {lf2}",
+                 rf"(1 + {num(Ig)}) \times {num(PB)} \times {ls}", (1 + Ig) * PB * (L - lt / 2) / L, "kN", [("I_g", Ig, "–"), ("P_B", PB, "kN"), ("L", L, "m"), ("l_t", lt, "m")], expect=(MG, "V_{L,B}"))
+    VLA = b.step("Vehicle shear, outer girder", "The same for the outer girder.", "V_{L,A}", rf"(1 + I_g) P_A {lf2}", rf"(1 + {num(Ig)}) \times {num(PA)} \times {ls}", (1 + Ig) * PA * (L - lt / 2) / L, "kN",
+                 [("I_g", Ig, "–"), ("P_A", PA, "kN"), ("L", L, "m"), ("l_t", lt, "m")], expect=(MG, "V_{L,A}"))
+    b.head("Dead load on a girder")
+    cs0 = inp.overhang - inp.kerb_width - bw / 2
+    cs = b.step("Clear slab beyond the outer girder", "The strip of slab between the outer girder face and the kerb.", "c_s", r"\frac{B_c + 2 b_k - (n_g - 1) B}{2} - b_k - \frac{b_w}{2}",
+                rf"\frac{{{num(inp.carriageway)} + 2 \times {num(inp.kerb_width)} - {ng - 1} \times {num(B)}}}{{2}} - {num(inp.kerb_width)} - \frac{{{num(bw)}}}{{2}}", cs0, "m",
+                [("B_c", inp.carriageway, "m"), ("b_k", inp.kerb_width, "m"), ("n_g", ng, "–"), ("B", B, "m"), ("b_w", bw, "m")])
+    gsd = b.step("Load on each side strip", "Railing, surfacing, slab and kerb outside the outer girder.", "g_{side}", r"w_r + c_s (t_{wc} \gamma_{wc} + t \gamma_c) + (h_k + t) b_k \gamma_c",
+                 rf"{num(inp.railing_load)} + {num(cs)} \times ({num(wc)} \times {num(inp.gamma_wc)} + {num(t)} \times {num(gc)}) + ({num(inp.kerb_depth)} + {num(t)}) \times {num(inp.kerb_width)} \times {num(gc)}",
+                 inp.railing_load + cs * g_ + (inp.kerb_depth + t) * inp.kerb_width * gc, "kN/m",
+                 [("w_r", inp.railing_load, "kN/m"), ("c_s", cs, "m"), ("t_{wc}", wc, "m"), (r"\gamma_{wc}", inp.gamma_wc, "kN/m³"), ("t", t, "m"), (r"\gamma_c", gc, "kN/m³"), ("h_k", inp.kerb_depth, "m"), ("b_k", inp.kerb_width, "m")], expect=(MG, "g_{side}"))
+    bm = b.step("Deck width between the side strips", "The rest of the deck.", "b_m", r"(n_g - 1) B + b_w", rf"{ng - 1} \times {num(B)} + {num(bw)}", (ng - 1) * B + bw, "m", [("n_g", ng, "–"), ("B", B, "m"), ("b_w", bw, "m")])
+    gd = b.step("Deck load on one girder", "The whole deck weight is shared equally by the girders.", "g_d", r"\frac{2 g_{side} + g b_m}{n_g}", rf"\frac{{2 \times {num(gsd)} + {num(g_)} \times {num(bm)}}}{{{ng}}}",
+                (2 * gsd + g_ * bm) / ng, "kN/m", [("g_{side}", gsd, "kN/m"), ("g", g_, "kN/m²"), ("b_m", bm, "m"), ("n_g", ng, "–")], expect=(MG, "g_d"))
+    D = inp.girder_depth
+    gr_ = b.step("Weight of the girder rib", "The part of the girder below the slab.", "g_r", r"b_w (D - t) \gamma_c", rf"{num(bw)} \times ({num(D)} - {num(t)}) \times {num(gc)}", bw * (D - t) * gc, "kN/m",
+                 [("b_w", bw, "m"), ("D", D, "m"), ("t", t, "m"), (r"\gamma_c", gc, "kN/m³")], expect=(MG, "g_r"))
+    w = b.step("Total dead load on one girder", "Deck plus rib.", "w", r"g_d + g_r", rf"{num(gd)} + {num(gr_)}", gd + gr_, "kN/m", [("g_d", gd, "kN/m"), ("g_r", gr_, "kN/m")], expect=(MG, "w"))
+    Dc, bc = inp.cross_girder_depth, inp.cross_girder_width
+    Pc = b.step("Load from each cross girder", "Each cross girder rests on the main girders and pushes on them at one point.", "P_{cg}", r"b_{cg} (D_{cg} - t) \gamma_c B",
+                rf"{num(bc)} \times ({num(Dc)} - {num(t)}) \times {num(gc)} \times {num(B)}", bc * (Dc - t) * gc * B, "kN", [("b_{cg}", bc, "m"), ("D_{cg}", Dc, "m"), ("t", t, "m"), (r"\gamma_c", gc, "kN/m³"), ("B", B, "m")], expect=(MG, "P_{cg}"))
+    pos = g["cg_positions"]
+    Ka = b.step("Effect of the cross girder positions", "A point load near mid-span bends the girder more than one near a support. Each load counts by half its distance to the nearer support.", "K_a",
+                r"\sum \frac{a_i}{2}", " + ".join(rf"\frac{{{num(min(p, L - p))}}}{{2}}" for p in pos) or "0", sum(min(p, L - p) / 2 for p in pos), "m",
+                [("a_i", ", ".join(num(min(p, L - p)) for p in pos), "m")], note="Cross girders stand at " + ", ".join(num(p) for p in pos) + " m from the left support. Those over the supports add no moment.")
+    MD = b.step("Dead load moment", "The spread load and the point loads together, at mid-span.", "M_D", r"\frac{w L^{2}}{8} + P_{cg} K_a", rf"\frac{{{num(w)} \times {num(L)}^{{2}}}}{{8}} + {num(Pc)} \times {num(Ka)}",
+                w * L * L / 8 + Pc * Ka, "kN·m", [("w", w, "kN/m"), ("L", L, "m"), ("P_{cg}", Pc, "kN"), ("K_a", Ka, "m")], expect=(MG, "M_D"))
+    VD = b.step("Dead load shear", "Half of all the dead load goes to each support.", "V_D", r"\frac{w L}{2} + \frac{n_c P_{cg}}{2}", rf"\frac{{{num(w)} \times {num(L)}}}{{2}} + \frac{{{len(pos)} \times {num(Pc)}}}{{2}}",
+                w * L / 2 + len(pos) * Pc / 2, "kN", [("w", w, "kN/m"), ("L", L, "m"), ("n_c", len(pos), "–"), ("P_{cg}", Pc, "kN")], expect=(MG, "V_D"))
+    b.head("Design moments and shears")
+    def uls(title, sym, ds, dv, ls_, lv, un, ex, sec=MG, why="Safety factors of 1.35 on dead load and 1.5 on the vehicle."):
+        return b.step(title, why, sym, rf"1.35 {ds} + 1.5 {ls_}", rf"1.35 \times {num(dv)} + 1.5 \times {num(lv)}", 1.35 * dv + 1.5 * lv, un, [(ds, dv, un), (ls_, lv, un)], lf, expect=(sec, ex))
+    MuA = uls("Design moment, outer girder", "M_{u,A}", "M_D", MD, "M_{L,A}", MA, "kN·m", "M_{u,A}")
+    MuB = uls("Design moment, inner girder", "M_{u,B}", "M_D", MD, "M_{L,B}", MB, "kN·m", "M_{u,B}")
+    VuA = uls("Design shear, outer girder", "V_{u,A}", "V_D", VD, "V_{L,A}", VLA, "kN", "V_{u,A}")
+    VuB = uls("Design shear, inner girder", "V_{u,B}", "V_D", VD, "V_{L,B}", VLB, "kN", "V_{u,B}")
+    outer = MuA >= MuB
+    msym, Mg = ("M_{u,A}", MuA) if outer else ("M_{u,B}", MuB)
+    vsym, Vg = ("V_{u,A}", VuA) if VuA >= VuB else ("V_{u,B}", VuB)
+    b.head("Bending steel in the girder")
+    dg = b.step("Effective depth", "The bars are in several rows, so the depth is taken to the centre of the group.", "d", r"D - c_e", rf"{num(D * 1000)} - {num(inp.girder_eff_cover_mm)}", D * 1000 - inp.girder_eff_cover_mm, "mm",
+                [("D", D * 1000, "mm"), ("c_e", inp.girder_eff_cover_mm, "mm")], expect=(MG, "d"))
+    bi, bo = (B - bw) / 2 * 1000, (inp.overhang - bw / 2) * 1000
+    f = lambda x: min(0.2 * x + 100 * L, 200 * L, x)
+    f1, f2 = f(bi), f(bo if outer else bi)
+    bf = b.step("Effective flange width", "The slab on each side acts as the top of the T-beam. The code limits how far out it can be counted.", "b_f", r"b_w + b_{f1} + b_{f2}",
+                rf"{num(bw * 1000)} + {num(f1)} + {num(f2)}", bw * 1000 + f1 + f2, "mm", [("b_w", bw * 1000, "mm"), ("b_{f1}", f1, "mm"), ("b_{f2}", f2, "mm")], "IRC 112 Cl. 7.6.1.2",
+                f"Each side counts the least of 0.2 bᵢ + 0.1 L, 0.2 L and bᵢ, where bᵢ is the slab width available on that side: {num(bi)} mm and {num(bo if outer else bi)} mm.", (MG, "b_{eff}"))
+    xu = b.step("Depth of the compression zone", "This tells us whether the compression stays inside the slab. If it does, the T-beam can be designed like a simple rectangular beam.", "x_u",
+                rf"\frac{{d - \sqrt{{d^{{2}} - \frac{{4.667 {msym}}}{{f_{{ck}} b_f}}}}}}{{0.84}}", rf"\frac{{{num(dg)} - \sqrt{{{num(dg)}^{{2}} - \frac{{4.667 \times {num(Mg)} \times 10^{{6}}}}{{{num(fck)} \times {num(bf)}}}}}}}{{0.84}}",
+                (dg - math.sqrt(dg * dg - 4 * .42 / .36 * Mg * 1e6 / (fck * bf))) / .84, "mm", [("d", dg, "mm"), (msym, Mg, "kN·m"), ("f_{ck}", fck, "N/mm²"), ("b_f", bf, "mm")],
+                "Mu = 0.36 fck bf xu (d − 0.42 xu), solved for xu", expect=(MG, "x_u"))
+    b.check("Is the compression zone inside the slab?", "x_u", xu, "t", t * 1000, "mm", "Yes, so the rectangular beam formula is valid.", "No. The flanged beam formula is needed, which version 1 does not have.")
+    A = _steel(b, "governing girder", "A_{st}", msym, Mg, "b_f", bf, "d", dg, fck, fy, (MG, "A_{st}"), "")
+    Areq = _min_steel(b, "b_w", bw * 1000, "d", dg, fck, fy, A, (MG, "A_{st}"), "")
+    pg = inp.girder_bar_mm
+    abg = b.step("Area of one bar", "Used to count the bars.", "A_b", r"\frac{\pi \phi^{2}}{4}", rf"\frac{{\pi \times {num(pg)}^{{2}}}}{{4}}", bar_area(pg), "mm²", [(r"\phi", pg, "mm")])
+    nb = b.step("Number of bars", "Rounded up to a whole bar.", "n", r"\frac{A_{st}}{A_b}", rf"\frac{{{num(Areq)}}}{{{num(abg)}}} = {num(Areq / abg)}", math.ceil(Areq / abg), "bars", [("A_{st}", Areq, "mm²"), ("A_b", abg, "mm²")],
+                note=f"Placed in {g['rows']} rows, up to {g['per_row']} bars in a row.", expect=(MG, "n"))
+    Asg = b.step("Steel provided", "The bars actually placed in every girder.", "A_{s}", r"n A_b", rf"{nb} \times {num(abg)}", nb * abg, "mm²", [("n", nb, "bars"), ("A_b", abg, "mm²")], expect=g["As_prov"])
+    b.check("Is there enough bending steel?", "A_{st}", Areq, "A_{s}", Asg, "mm²", "The steel provided is enough.", "Not enough steel.")
+    hg = max(pg, 25.0)
+    ca = b.step("Actual centre of the bar group", "We assumed this distance earlier, so now we check it.", "c_a", r"c + \phi_v + \frac{\phi}{2} + \frac{(n_r - 1)(\phi + h_g)}{2}",
+                rf"{num(inp.girder_clear_cover_mm)} + {num(inp.stirrup_bar_mm)} + \frac{{{num(pg)}}}{{2}} + \frac{{({g['rows']} - 1) \times ({num(pg)} + {num(hg)})}}{{2}}",
+                inp.girder_clear_cover_mm + inp.stirrup_bar_mm + pg / 2 + (g["rows"] - 1) * (pg + hg) / 2, "mm",
+                [("c", inp.girder_clear_cover_mm, "mm"), (r"\phi_v", inp.stirrup_bar_mm, "mm"), (r"\phi", pg, "mm"), ("n_r", g["rows"], "–"), ("h_g", hg, "mm")], expect=(MG, "c_{eff}"))
+    b.check("Was the assumed distance safe?", "c_a", ca, "c_e", inp.girder_eff_cover_mm, "mm", "Yes. The real depth is at least what we assumed.", "No. The effective depth must be reduced.")
+    b.head("Shear in the girder")
+    VRg = _shear_vrdc(b, "b_w", bw * 1000, dg, Asg, fck, (MG, "V_{Rd,c}"), "")
+    b.check("Can the concrete carry the shear alone?", vsym, Vg, "V_{Rd,c}", VRg, "kN", "Yes. Only minimum links would be needed, but the links below are still sized for the full shear.",
+            "No, as expected for a girder. Links are needed, and they are designed next.", ok=True if Vg > VRg else None)
+    if Vg > VRg:
+        b.parts[-1].items[-1].update(text="No, which is normal for a girder. Links are needed, and they are designed next.", info=True)
+    svg = _links(b, vsym, Vg, bw * 1000, dg, fck, fy, inp.stirrup_legs, inp.stirrup_bar_mm,
+                 *([(MG, r"\cot\theta"), (MG, "s_{req}"), (MG, "s_v")] if g["s_links"] == g["s_links"] else [None] * 3))
+
+    # =================================================== cross girders ====
+    b.part("C", "Cross girders", "Cross girders are the short beams that tie the main girders together, so that they share the load. An intermediate cross girder is designed here, "
+           "with the vehicle placed evenly about the second girder.")
+    b.head("Dead load")
+    gsl = b.step("Slab load on a cross girder", "A triangle of slab on each side rests on the cross girder. The two triangles are spread evenly along it.", "g_{sl}", r"\frac{2 \times \frac{1}{2} B \times \frac{B}{2} g}{B} = \frac{g B}{2}",
+                 rf"\frac{{{num(g_)} \times {num(B)}}}{{2}}", g_ * B / 2, "kN/m", [("g", g_, "kN/m²"), ("B", B, "m")], expect=(CG, "g_{sl}"))
+    gcg = b.step("Weight of the cross girder", "The part below the slab.", "g_{cg}", r"b_{cg} (D_{cg} - t) \gamma_c", rf"{num(bc)} \times ({num(Dc)} - {num(t)}) \times {num(gc)}", bc * (Dc - t) * gc, "kN/m",
+                 [("b_{cg}", bc, "m"), ("D_{cg}", Dc, "m"), ("t", t, "m"), (r"\gamma_c", gc, "kN/m³")])
+    wcg = b.step("Total dead load on the cross girder", "Slab plus own weight.", "w_{cg}", r"g_{sl} + g_{cg}", rf"{num(gsl)} + {num(gcg)}", gsl + gcg, "kN/m", [("g_{sl}", gsl, "kN/m"), ("g_{cg}", gcg, "kN/m")], expect=(CG, "w_{cg}"))
+    Lcg = (ng - 1) * B
+    RD = b.step("Dead load reaction at each girder", "The cross girder is stiff, so the main girders share its load equally.", "R_D", r"\frac{w_{cg} L_{cg}}{n_g}", rf"\frac{{{num(wcg)} \times {num(Lcg)}}}{{{ng}}}", wcg * Lcg / ng, "kN",
+                [("w_{cg}", wcg, "kN/m"), ("L_{cg}", Lcg, "m"), ("n_g", ng, "–")], expect=(CG, "R_D"))
+    b.head("Vehicle load")
+    P = b.step("Load from one track", "The track is centred over the cross girder. The ends of the track rest partly on the next cross girders.", "P", r"W_1 \left(1 - \frac{l_t}{4 L_p}\right)", rf"{num(W1)} \times \left(1 - \frac{{{num(lt)}}}{{4 \times {num(Lp)}}}\right)",
+               W1 * (1 - lt / (4 * Lp)), "kN", [("W_1", W1, "kN"), ("l_t", lt, "m"), ("L_p", Lp, "m")], expect=(CG, "P"))
+    R1 = b.step("Reaction of the outer girder", "Courbon's formula again, with the vehicle centred on the second girder.", "R_1", r"2 P \left(\frac{1}{n_g} + \frac{x_B x_A}{S_x}\right)",
+                rf"2 \times {num(P)} \times \left(\frac{{1}}{{{ng}}} + \frac{{{num(xB)} \times {num(xA)}}}{{{num(Sx)}}}\right)", 2 * P * (1 / ng + xB * xA / Sx), "kN", [("P", P, "kN"), ("n_g", ng, "–"), ("x_A", xA, "m"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method")
+    R2 = b.step("Reaction of the second girder", "The same formula for the second girder.", "R_2", r"2 P \left(\frac{1}{n_g} + \frac{x_B^{2}}{S_x}\right)", rf"2 \times {num(P)} \times \left(\frac{{1}}{{{ng}}} + \frac{{{num(xB)}^{{2}}}}{{{num(Sx)}}}\right)",
+                2 * P * (1 / ng + xB * xB / Sx), "kN", [("P", P, "kN"), ("n_g", ng, "–"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method")
+    z1 = b.step("Position of the first track", "Measured from the outer girder.", "z_1", r"B - \frac{s_t}{2}", rf"{num(B)} - \frac{{{num(st)}}}{{2}}", B - st / 2, "m", [("B", B, "m"), ("s_t", st, "m")])
+    z2 = b.step("Position of the second track", "Measured from the outer girder.", "z_2", r"B + \frac{s_t}{2}", rf"{num(B)} + \frac{{{num(st)}}}{{2}}", B + st / 2, "m", [("B", B, "m"), ("s_t", st, "m")])
+    M1 = b.step("Moment under the first track", "Reaction times distance.", "M_1", r"R_1 z_1", rf"{num(R1)} \times {num(z1)}", R1 * z1, "kN·m", [("R_1", R1, "kN"), ("z_1", z1, "m")])
+    M2 = b.step("Moment under the second track", "Both reactions push up and the first track pushes down.", "M_2", r"R_1 z_2 + R_2 (z_2 - B) - P s_t", rf"{num(R1)} \times {num(z2)} + {num(R2)} \times ({num(z2)} - {num(B)}) - {num(P)} \times {num(st)}",
+                R1 * z2 + R2 * (z2 - B) - P * st, "kN·m", [("R_1", R1, "kN"), ("z_2", z2, "m"), ("R_2", R2, "kN"), ("B", B, "m"), ("P", P, "kN"), ("s_t", st, "m")])
+    ML = b.step("Vehicle moment including impact", "The larger moment, increased for impact.", "M_L", r"\max(M_1, M_2) (1 + I_g)", rf"\max({num(M1)}, {num(M2)}) \times (1 + {num(Ig)})", max(M1, M2) * (1 + Ig), "kN·m",
+                [("M_1", M1, "kN·m"), ("M_2", M2, "kN·m"), ("I_g", Ig, "–")], "IRC 6 Cl. 208.2", expect=(CG, "M_L"))
+    VL = b.step("Vehicle shear including impact", "The larger girder reaction, increased for impact.", "V_L", r"\max(R_1, R_2) (1 + I_g)", rf"\max({num(R1)}, {num(R2)}) \times (1 + {num(Ig)})", max(R1, R2) * (1 + Ig), "kN",
+                [("R_1", R1, "kN"), ("R_2", R2, "kN"), ("I_g", Ig, "–")], expect=(CG, "V_L"))
+    MDc = b.step("Dead load moment at the first track", "Reaction times distance, less the load in between.", "M_D", r"R_D z_1 - \frac{w_{cg} z_1^{2}}{2}", rf"{num(RD)} \times {num(z1)} - \frac{{{num(wcg)} \times {num(z1)}^{{2}}}}{{2}}",
+                 RD * z1 - wcg * z1 ** 2 / 2, "kN·m", [("R_D", RD, "kN"), ("z_1", z1, "m"), ("w_{cg}", wcg, "kN/m")], expect=(CG, "M_D"))
+    b.head("Design moment, shear and steel")
+    Muc = uls("Design moment", "M_u", "M_D", MDc, "M_L", ML, "kN·m", "M_u", CG)
+    Vuc = uls("Design shear", "V_u", "R_D", RD, "V_L", VL, "kN", "V_u", CG)
+    dc = b.step("Effective depth", "The centre of the bars is taken 75 mm from the face.", "d", r"D_{cg} - 75", rf"{num(Dc * 1000)} - 75", Dc * 1000 - 75, "mm", [("D_{cg}", Dc * 1000, "mm")])
+    A = _steel(b, "cross girder", "A_{st}", "M_u", Muc, "b_{cg}", bc * 1000, "d", dc, fck, fy, (CG, "A_{st}"), "")
+    Areq = _min_steel(b, "b_{cg}", bc * 1000, "d", dc, fck, fy, A, (CG, "A_{st}"), "")
+    pc = inp.cross_girder_bar_mm
+    abc = bar_area(pc)
+    nc = b.step("Number of bars", "Rounded up, and never fewer than 2. The same bars are placed at the top and the bottom, because the bending can act either way as the vehicle moves.", "n", r"\frac{A_{st}}{A_b} \ge 2",
+                rf"\frac{{{num(Areq)}}}{{{num(abc)}}} = {num(Areq / abc)}", max(2, math.ceil(Areq / abc)), "bars", [("A_{st}", Areq, "mm²"), ("A_b", abc, "mm²")], note=f"Provide {num(pc)} mm bars.", expect=(CG, "n_{cg}"))
+    b.check("Is there enough bending steel?", "A_{st}", Areq, "A_{s}", nc * abc, "mm²", "The steel provided is enough.", "Not enough steel.")
+    has = c["s_links"] is not None and c["s_links"] == c["s_links"]
+    SYM_bw = SYM["b_w"]
+    SYM["b_w"] = "Width of the beam rib (here the cross girder)"
+    try:
+        svc = _links(b, "V_u", Vuc, bc * 1000, dc, fck, fy, 2, inp.stirrup_bar_mm, None, None, (CG, "s_{v,cg}") if has else None)
+    finally:
+        SYM["b_w"] = SYM_bw
+    b.used["b_w"] = "Width of the rib of a girder or cross girder"
+
+    # ======================================================== grillage ====
+    b.part("D", "Independent check of the load sharing", "Courbon's method is a simple hand rule. To check it, the program also models the deck as a grid of connected beams (a grillage) and solves it. "
+           "This is done by computer, so only the result is shown.")
+    etaG = b.step("Outer girder share from the grillage", "The same vehicle in the same position, at mid-span.", r"\eta_G", r"\text{grillage analysis}", r"\text{grillage analysis}", gr["share"][0], "", [], expect=("Grillage check", r"\eta_{A,grill}"))
+    er = b.step("Courbon compared with the grillage", "Above 1 means the hand method gives the outer girder more load than the grillage, so the design is on the safe side.", r"\eta_r", r"\frac{R_A}{\eta_G}",
+                rf"\frac{{{num(RA)}}}{{{num(etaG)}}}", RA / etaG, "", [("R_A", RA, "–"), (r"\eta_G", etaG, "–")])
+    b.check("Is Courbon on the safe side for the outer girder?", "1", 1.0, r"\eta_r", er, "", "Yes. Courbon gives the higher load.", "No. Design the outer girder with the grillage share instead.")
+
+    checks = [(p.title, i["title"], i["ok"], i["text"]) for p in b.parts for i in p.items if i["kind"] == "check" and not i.get("info")]
+    summary = [
+        ("Deck slab", f"{num(ph)} mm bars at {num(s['spacing'])} mm (across), {s['long_bar']} mm bars at {num(s['long_spacing'])} mm (along)", f"Mu = {num(Mu)} kN·m/m, Vu = {num(Vu)} kN/m"),
+        ("Main girders", f"{nb} bars of {num(pg)} mm in {g['rows']} rows; " + (f"{num(inp.stirrup_bar_mm)} mm {inp.stirrup_legs}-legged links at {num(svg)} mm" if svg else "links: section too small"), f"Mu = {num(Mg)} kN·m, Vu = {num(Vg)} kN"),
+        ("Cross girders", f"{nc} bars of {num(pc)} mm top and bottom; " + (f"{num(inp.stirrup_bar_mm)} mm 2-legged links at {num(svc)} mm" if svc else "links: section too small"), f"Mu = {num(Muc)} kN·m, Vu = {num(Vuc)} kN"),
+    ]
+    data = [
+        ("Span, c/c of bearings", f"{num(L)} m"), ("Carriageway width", f"{num(inp.carriageway)} m"), ("Overall deck width", f"{num(inp.overall_width)} m"),
+        ("Main girders", f"{ng} at {num(B)} m c/c, {num(bw * 1000)} mm wide, {num(D * 1000)} mm deep"),
+        ("Cross girders", f"at {num(Lp)} m c/c, {num(bc * 1000)} mm wide, {num(Dc * 1000)} mm deep"),
+        ("Deck slab / wearing coat", f"{num(t * 1000)} mm / {num(wc * 1000)} mm"), ("Kerb", f"{num(inp.kerb_width * 1000)} mm wide, {num(inp.kerb_depth * 1000)} mm high"),
+        ("Concrete / steel", f"M{fck:.0f} / Fe {fy:.0f}"), ("Unit weights", f"concrete {num(gc)} kN/m³, wearing coat {num(inp.gamma_wc)} kN/m³"),
+        ("Live load", f"IRC Class AA tracked: {num(W)} kN on two tracks, each {num(aw)} m × {num(lt)} m, {num(st)} m c/c"),
+        ("Clear cover", f"slab {num(inp.slab_cover_mm)} mm, girders {num(inp.girder_clear_cover_mm)} mm"),
+    ]
+    limits = [
+        "The overhanging (cantilever) part of the deck slab beyond the outer girders is not designed.",
+        "Top (hogging) steel in the slab over the girders is not designed.",
+        "Only IRC Class AA tracked loading is checked. Class 70R and Class A are not.",
+        "Bearings, substructure, foundations, wind, earthquake, temperature, shrinkage, fatigue and deflection are not checked.",
+        "Crack control is checked for the slab only.",
+    ]
+    verify = [(i["no"], i["title"], i["ref"] or "–") for p in b.parts for i in p.steps if i["verify"]]
+    return {"name": inp.name, "parts": b.parts, "mismatch": b.mismatch, "symbols": sorted(b.used.items(), key=lambda kv: (re.sub(r"[\\{}_,]", "", kv[0]).lower(), kv[0])),
+            "summary": summary, "checks": checks, "data": data, "limits": limits, "verify": verify,
+            "warnings": [x for x in log.warnings if "changed from" in x or "raised from" in x], "inp": inp, "res": res,
+            "forces": {
+                "A": [("Bending, short span", "kN·m/m", MBD, MBL, Mu), ("Bending, long span", "kN·m/m", MLD, MLL, MuL), ("Shear at girder face", "kN/m", VBD, VBL, Vu)],
+                "B": [("Bending, outer girder A", "kN·m", MD, MA, MuA), ("Bending, inner girder B", "kN·m", MD, MB, MuB),
+                      ("Shear, outer girder A", "kN", VD, VLA, VuA), ("Shear, inner girder B", "kN", VD, VLB, VuB)],
+                "C": [("Bending", "kN·m", MDc, ML, Muc), ("Shear", "kN", RD, VL, Vuc)]},
+            "materials": [
+                ("Concrete grade", "", f"M{fck:.0f}", ""),
+                ("Characteristic compressive strength", "f_{ck}", f"{num(fck)} N/mm²", "IRC 112 Table 6.5"),
+                ("Mean tensile strength", "f_{ctm}", f"{num(irc.fctm(fck))} N/mm²", "IRC 112 Table 6.5"),
+                ("Design compressive strength", "f_{cd}", f"{num(0.67 * fck / 1.5)} N/mm²", "IRC 112 Cl. 6.4.2.8"),
+                ("Modulus of elasticity of concrete", "E_c", f"{num(inp.Ec_gpa)} GPa", "IRC 112 Table 6.5 (verify)"),
+                ("Steel grade", "", f"Fe {fy:.0f}", "IS 1786"),
+                ("Yield strength of steel", "f_y", f"{num(fy)} N/mm²", "IS 1786"),
+                ("Design strength of steel", "f_{yd}", f"{num(0.87 * fy)} N/mm²", "IRC 112 (γs = 1.15) (verify)"),
+                ("Modulus of elasticity of steel", "E_s", f"{num(inp.Es_gpa)} GPa", "IRC 112 (verify)"),
+                ("Unit weight of concrete", r"\gamma_c", f"{num(gc)} kN/m³", "Textbook value; IRC 6 Cl. 203 (verify)"),
+                ("Unit weight of wearing coat", r"\gamma_{wc}", f"{num(inp.gamma_wc)} kN/m³", "IRC 6 Cl. 203 (verify)")],
+            "loads": [
+                ("Dead load", "Self weight of slab, girders, cross girders and kerbs, from the unit weights", "IRC 6 Cl. 203"),
+                ("Superimposed dead load", f"Wearing coat {num(wc * 1000)} mm; railing {num(inp.railing_load)} kN/m per side", "IRC 6 Cl. 203"),
+                ("Live load", f"IRC Class AA tracked: {num(W)} kN on two tracks {num(aw)} m × {num(lt)} m, {num(st)} m apart", "IRC 6 Cl. 204.1, Annex A"),
+                ("Vehicle position", f"At least {num(AA['clearance_kerb'])} m from the kerb face (carriageway ≥ 7.5 m)", "IRC 6 Cl. 204.1, Annex A"),
+                ("Impact", "Tracked vehicle: 25% up to 5 m span, falling to 10% at 9 m and above", "IRC 6 Cl. 208.2")],
+            "combos": [
+                ("ULS, basic", "1.35 DL + 1.5 LL", "Strength: bending, shear", "IRC 6 Annex B, Table B.2"),
+                ("SLS, rare", "1.0 DL + 1.0 LL", "Steel stress and crack control", "IRC 6 Annex B (verify)")]}
+
+
+# =========================================================== figures =======
+def _canvas(w, h):
+    from PIL import Image, ImageDraw, ImageFont
+    k = 3
+    im = Image.new("RGB", (w * k, h * k), "white")
+    dr = ImageDraw.Draw(im)
+    return im, dr, ImageFont.load_default(15 * k), k
+
+
+def _finish(im, k):
+    out = io.BytesIO()
+    im.resize((im.width * 2 // k, im.height * 2 // k), 1).save(out, "PNG")
+    out.seek(0)
+    return out
+
+
+def _dim(dr, font, k, x0, y0, x1, y1, text, side=1):
+    """Dimension line with end ticks and a centred label clear of the line."""
+    col = "#333333"
+    dr.line([(x0, y0), (x1, y1)], fill=col, width=k)
+    if y0 == y1:
+        for x in (x0, x1):
+            dr.line([(x, y0 - 5 * k), (x, y0 + 5 * k)], fill=col, width=k)
+        dr.text(((x0 + x1) / 2, y0 + 12 * k * side), text, fill=col, font=font, anchor="mm")
+    else:
+        for y in (y0, y1):
+            dr.line([(x0 - 5 * k, y), (x0 + 5 * k, y)], fill=col, width=k)
+        dr.text((x0 + 8 * k * side, (y0 + y1) / 2), text, fill=col, font=font, anchor="lm" if side > 0 else "rm")
+
+
+def fig_section(inp, tracks):
+    """Deck cross-section with the vehicle in its worst position."""
+    im, dr, font, k = _canvas(760, 330)
+    W, D, t, bw = inp.overall_width, inp.girder_depth, inp.slab_thickness, inp.girder_width
+    sc = min(590 / W, 60) * k
+    X = lambda x: 380 * k + x * sc
+    top = 95 * k
+    Y = lambda z: top + (D + inp.kerb_depth - z) * sc
+    con, ed = "#d5d5d5", "#444444"
+    box = lambda x0, z0, x1, z1, f=con: dr.rectangle([X(x0), Y(z1), X(x1), Y(z0)], fill=f, outline=ed, width=k)
+    xs = inp.girder_positions()
+    box(-W / 2, D - t, W / 2, D)
+    for x in xs:
+        box(x - bw / 2, 0, x + bw / 2, D - t)
+    for a in (-W / 2, W / 2 - inp.kerb_width):
+        box(a, D, a + inp.kerb_width, D + inp.kerb_depth)
+    for z in tracks:
+        box(z - .425, D, z + .425, D + .2, "#e08b6d")
+        dr.line([(X(z), Y(D + .2) - 34 * k), (X(z), Y(D + .2) - 3 * k)], fill="#8a3215", width=2 * k)
+        dr.polygon([(X(z), Y(D + .2)), (X(z) - 5 * k, Y(D + .2) - 9 * k), (X(z) + 5 * k, Y(D + .2) - 9 * k)], fill="#8a3215")
+        dr.text((X(z), Y(D + .2) - 44 * k), "350 kN", fill="#8a3215", font=font, anchor="mm")
+    _dim(dr, font, k, X(-W / 2), 26 * k, X(W / 2), 26 * k, f"Overall width {num(W)} m", -1)
+    yb = Y(0) + 40 * k
+    for i, x in enumerate(xs):
+        dr.text((X(x), Y(0) + 14 * k), "ABCDEF"[i], fill="#111111", font=font, anchor="mm")
+    for a, c in zip(xs[:-1], xs[1:]):
+        _dim(dr, font, k, X(a), yb, X(c), yb, f"{num(c - a)} m")
+    _dim(dr, font, k, X(-W / 2) - 14 * k, Y(D), X(-W / 2) - 14 * k, Y(0), f"D {num(D)}", -1)
+    im = im.crop((0, 0, im.width, int(yb + 30 * k)))
+    return _finish(im, k)
+
+
+def fig_girder(inp, g):
+    """Girder rib section with the bars as placed."""
+    im, dr, font, k = _canvas(560, 380)
+    D, t, bw = inp.girder_depth * 1000, inp.slab_thickness * 1000, inp.girder_width * 1000
+    sc = 300 * k / D
+    x0, y0 = 190 * k, 25 * k
+    dr.rectangle([x0 - 130 * k, y0, x0 + bw * sc + 130 * k, y0 + t * sc], fill="#d5d5d5", outline="#444444", width=k)
+    dr.rectangle([x0, y0 + t * sc, x0 + bw * sc, y0 + D * sc], fill="#d5d5d5", outline="#444444", width=k)
+    dr.line([(x0 + k, y0 + t * sc), (x0 + bw * sc - k, y0 + t * sc)], fill="#d5d5d5", width=2 * k)
+    cv, pv, ph = inp.girder_clear_cover_mm, inp.stirrup_bar_mm, inp.girder_bar_mm
+    lw = max(2 * k, int(pv * sc))
+    dr.rectangle([x0 + cv * sc, y0 + cv * sc, x0 + (bw - cv) * sc, y0 + (D - cv) * sc], outline="#1565c0", width=lw)
+    left, av, gap = g["nbar"], bw - 2 * (cv + pv) - ph, max(ph, 25)
+    rad = max(ph / 2 * sc, 2.2 * k)
+    for r in range(g["rows"]):
+        m = min(g["per_row"], left)
+        left -= m
+        zz = cv + pv + ph / 2 + r * (ph + gap)
+        for q in range(m):
+            xx = cv + pv + ph / 2 + (av * q / (m - 1) if m > 1 else av / 2)
+            cx, cy = x0 + xx * sc, y0 + (D - zz) * sc
+            dr.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill="#c62828")
+    xr = x0 + bw * sc
+    yl = y0 + (D - g["centroid"]) * sc
+    dr.line([(xr + 4 * k, yl), (xr + 40 * k, yl)], fill="#c62828", width=k)
+    dr.text((xr + 45 * k, yl), f"{g['nbar']} bars of {num(ph)} mm", fill="#c62828", font=font, anchor="lm")
+    ym = y0 + D * .55 * sc
+    dr.line([(xr - cv * sc, ym), (xr + 40 * k, ym)], fill="#1565c0", width=k)
+    sv = f"{num(pv)} mm links at {num(g['s_links'])} mm" if g["s_links"] == g["s_links"] else "links: section too small"
+    dr.text((xr + 45 * k, ym), sv, fill="#1565c0", font=font, anchor="lm")
+    _dim(dr, font, k, x0 - 20 * k, y0 + t * sc, x0 - 20 * k, y0 + D * sc, f"{num(D - t)} mm", -1)
+    _dim(dr, font, k, x0, y0 + D * sc + 14 * k, xr, y0 + D * sc + 14 * k, f"{num(bw)} mm")
+    return _finish(im, k)
+
+
+# ============================================================== Word =======
+_CMD = {"times": "×", "le": "≤", "ge": "≥", "sum": "∑", "pi": "π", "gamma": "γ", "mu": "μ", "alpha": "α", "rho": "ρ", "nu": "ν", "phi": "ϕ",
+        "sigma": "σ", "theta": "θ", "eta": "η", "cot": "cot", "min": "min", "max": "max"}
+_M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
+def _omml(tex):
+    """Convert the small LaTeX subset used above to an Office Math element."""
+    from lxml import etree
+    tok = re.findall(r"\\[a-zA-Z]+|[{}_^()]|[0-9.]+|[a-zA-Z]|\s+|.", tex)
+    tok = [x for x in tok if x.strip()] if r"\text" not in tex else tok
+    pos = [0]
+    E = lambda tag, *kids: _mk(etree, tag, kids)
+
+    def run(text, plain=False):
+        r = etree.Element(f"{{{_M}}}r")
+        if plain:
+            pr = etree.SubElement(r, f"{{{_M}}}rPr")
+            etree.SubElement(pr, f"{{{_M}}}sty").set(f"{{{_M}}}val", "p")
+        t_ = etree.SubElement(r, f"{{{_M}}}t")
+        t_.text = text
+        t_.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        return r
+
+    def peek():
+        return tok[pos[0]] if pos[0] < len(tok) else None
+
+    def take():
+        pos[0] += 1
+        return tok[pos[0] - 1]
+
+    def group():
+        while peek() is not None and not peek().strip():
+            take()
+        if peek() == "{":
+            take()
+            out = seq("}")
+            take()
+            return out
+        return atom()
+
+    def atom():
+        x = take()
+        if x == "{":
+            out = seq("}")
+            take()
+            return out
+        if x == r"\frac":
+            return [E("f", E("num", *group()), E("den", *group()))]
+        if x == r"\sqrt":
+            pr = E("radPr")
+            etree.SubElement(pr, f"{{{_M}}}degHide").set(f"{{{_M}}}val", "1")
+            return [E("rad", pr, E("deg"), E("e", *group()))]
+        if x == r"\text":
+            take()
+            s_ = ""
+            while peek() != "}":
+                s_ += take()
+            take()
+            return [run(s_, True)]
+        if x == r"\left":
+            take()
+            inner = seq(r"\right")
+            take(); take()
+            return [E("d", E("e", *inner))]
+        if x == "(":
+            inner = seq(")")
+            take()
+            return [E("d", E("e", *inner))]
+        if x.startswith("\\"):
+            n = x[1:]
+            return [run(_CMD[n], n in ("cot", "min", "max", "times", "le", "ge", "sum"))]
+        if x == "-":
+            return [run("−", True)]
+        if x == ",":
+            return [run(", ", True)]
+        if not x.strip():
+            return []
+        return [run(x, not x.isalpha())]
+
+    def seq(end=None):
+        out = []
+        while peek() is not None and peek() != end:
+            base = atom()
+            sb = sp = None
+            while peek() in ("_", "^"):
+                if take() == "_":
+                    j = pos[0]
+                    m_ = 0
+                    if peek() == "{":          # letters in a subscript stay together: "req", "st"
+                        while tok[j + 1 + m_] != "}":
+                            m_ += 1
+                        inner = tok[j + 1:j + 1 + m_]
+                    if m_ > 1 and all(re.fullmatch(r"[A-Za-z0-9,]+", q) for q in inner):
+                        pos[0] = j + m_ + 2
+                        sb = [run("".join(inner), True)]
+                    else:
+                        sb = group()
+                else:
+                    sp = group()
+            if sb is not None and sp is not None:
+                base = [E("sSubSup", E("e", *base), E("sub", *sb), E("sup", *sp))]
+            elif sb is not None:
+                base = [E("sSub", E("e", *base), E("sub", *sb))]
+            elif sp is not None:
+                base = [E("sSup", E("e", *base), E("sup", *sp))]
+            out += base
+        return out
+
+    return E("oMath", *seq())
+
+
+def _mk(etree, tag, kids):
+    el = etree.Element(f"{{{_M}}}{tag}", nsmap={"m": _M})
+    for c in kids:
+        el.append(c)
+    return el
+
+
+def to_docx(doc):
+    """Write the document to Word and return the file as bytes."""
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    w = Document()
+    sec = w.sections[0]
+    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+    sec.left_margin = sec.right_margin = Cm(2.2)
+    sec.top_margin = sec.bottom_margin = Cm(2)
+    st = w.styles
+    st["Normal"].font.name, st["Normal"].font.size = "Calibri", Pt(11)
+    st["Normal"].paragraph_format.space_after = Pt(5)
+    for n, sz, before in (("Title", 26, 0), ("Heading 1", 18, 0), ("Heading 2", 14, 16), ("Heading 3", 12, 12)):
+        h = st[n]
+        h.font.name, h.font.size, h.font.color.rgb = "Calibri", Pt(sz), RGBColor(0x1F, 0x3A, 0x5F)
+        rf = h.element.get_or_add_rPr().get_or_add_rFonts()
+        for a in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+            rf.attrib.pop(qn(a), None)
+        h.paragraph_format.space_before, h.paragraph_format.space_after = Pt(before), Pt(4)
+        h.paragraph_format.keep_with_next = True
+
+    def shade(cell, col):
+        sh = OxmlElement("w:shd")
+        sh.set(qn("w:val"), "clear"); sh.set(qn("w:fill"), col)
+        cell._tc.get_or_add_tcPr().append(sh)
+
+    def field(par, code):
+        for kind, txt in (("begin", None), (None, code), ("separate", None), ("t", "1"), ("end", None)):
+            r = par.add_run()
+            if kind in ("begin", "separate", "end"):
+                f = OxmlElement("w:fldChar"); f.set(qn("w:fldCharType"), kind); r._r.append(f)
+            elif kind == "t":
+                r.text = txt
+            else:
+                i = OxmlElement("w:instrText"); i.set(qn("xml:space"), "preserve"); i.text = txt; r._r.append(i)
+
+    def table(head, rows, widths, size=9.5, keep=False):
+        tb = w.add_table(rows=1, cols=len(head))
+        tb.style, tb.alignment, tb.autofit = "Table Grid", WD_TABLE_ALIGNMENT.LEFT, False
+        bd = tb._tbl.tblPr.find(qn("w:tblBorders"))
+        if bd is None:
+            bd = OxmlElement("w:tblBorders")
+            for e in ("top", "left", "bottom", "right", "insideH", "insideV"):
+                x = OxmlElement(f"w:{e}")
+                for a, v_ in (("val", "single"), ("sz", "4"), ("color", "C9CED6")):
+                    x.set(qn(f"w:{a}"), v_)
+                bd.append(x)
+            tb._tbl.tblPr.append(bd)
+        trp = tb.rows[0]._tr.get_or_add_trPr()
+        trp.append(OxmlElement("w:tblHeader"))
+        for _ in rows:
+            tb.add_row()
+        for j, wd in enumerate(widths):
+            tb.columns[j].width = Cm(wd)
+        for i, vals in enumerate([head] + rows):
+            row = tb.rows[i]
+            row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            for j, val in enumerate(vals):
+                ce = row.cells[j]
+                ce.width = Cm(widths[j])
+                p = ce.paragraphs[0]
+                p.paragraph_format.space_after = Pt(1)
+                p.paragraph_format.space_before = Pt(1)
+                p.paragraph_format.keep_with_next = keep and i < len(rows)
+                if isinstance(val, tuple):
+                    p._p.append(_omml(val[0]))
+                else:
+                    r = p.add_run(str(val))
+                    r.font.size, r.bold = Pt(size), i == 0
+                    if val in ("PASS", "FAIL"):
+                        r.bold, r.font.color.rgb = True, RGBColor(0x13, 0x73, 0x33) if val == "PASS" else RGBColor(0xB3, 0x1B, 0x1B)
+                if i == 0:
+                    shade(ce, "E8EDF4")
+        sp = w.add_paragraph()
+        sp.paragraph_format.space_after = Pt(0)
+        sp.paragraph_format.line_spacing = Pt(6)
+
+    def eq(tex, unit=""):
+        p = w.add_paragraph()
+        p.paragraph_format.left_indent = Cm(0.8)
+        p.paragraph_format.keep_with_next = True
+        p.paragraph_format.space_after = Pt(4)
+        p._p.append(_omml(tex))
+        if unit:
+            p.add_run(" " + unit)
+        return p
+
+    inp = doc["inp"]
+    w.add_paragraph("Design document", style="Title")
+    p = w.add_paragraph()
+    r = p.add_run(f"RCC T-girder bridge, {num(inp.span)} m span"); r.font.size = Pt(16)
+    w.add_paragraph(f"{doc['name']}. Prepared {datetime.date.today():%d %B %Y} by the bridge design tool, version 1. For study and research, not for construction.")
+    bad = [x for x in doc["checks"] if not x[2]]
+    w.add_heading("Result", 2)
+    p = w.add_paragraph()
+    r = p.add_run(f"{len(doc['checks']) - len(bad)} of {len(doc['checks'])} checks pass. " + ("The design is not acceptable as it stands:" if bad else "")); r.bold = True
+    for x in bad:
+        w.add_paragraph(f"{x[0]}. {x[1]} {x[3]}", style="List Bullet")
+    table(["Element", "Steel provided", "Design forces"], [list(x) for x in doc["summary"]], [2.8, 7.6, 6.2])
+    w.add_picture(fig_section(inp, doc["res"]["girders"]["tracks"]), width=Cm(15.5))
+    w.paragraphs[-1].paragraph_format.keep_with_next = True
+    w.add_paragraph("Figure 1. Cross-section with the Class AA vehicle in its worst position for the outer girder A.")
+
+    w.add_heading("How to read this document", 1).paragraph_format.page_break_before = True
+    w.add_paragraph("The design has four parts: A, deck slab; B, main girders; C, cross girders; D, an independent check. Each step has a number, such as A3, and always follows the same pattern:")
+    for x in ("why the step is needed, in plain words;", "the formula, then the same formula with the numbers put in, then the answer;",
+              "a table under it with the meaning, value and unit of every symbol;", "the code clause the rule comes from."):
+        w.add_paragraph(x, style="List Bullet")
+    w.add_paragraph("Numbers are printed to about four figures but calculated with more, so an answer worked out from the printed numbers can differ slightly in the last figure.")
+    w.add_heading("Abbreviations", 2)
+    table(["Short form", "Meaning"], [list(x) for x in ABBREVIATIONS], [3, 13.6])
+    w.add_heading("Design data", 2)
+    table(["Item", "Value"], [list(x) for x in doc["data"]], [5, 11.6])
+    for x in doc["warnings"]:
+        w.add_paragraph("Note: " + x)
+
+    for part in doc["parts"]:
+        w.add_heading(f"Part {part.letter}. {part.title}", 1).paragraph_format.page_break_before = True
+        w.add_paragraph(part.intro)
+        for it in part.items:
+            if it["kind"] == "head":
+                w.add_heading(it["text"], 2)
+            elif it["kind"] == "check":
+                p = w.add_paragraph()
+                p.paragraph_format.keep_with_next = True
+                p.paragraph_format.space_before = Pt(8)
+                r = p.add_run("Check: " + it["title"]); r.bold = True
+                eq(it["eq"], it["unit"])
+                p = w.add_paragraph()
+                p.paragraph_format.left_indent = Cm(0.8)
+                if not it.get("info"):
+                    r = p.add_run("PASS. " if it["ok"] else "FAIL. "); r.bold = True
+                    r.font.color.rgb = RGBColor(0x13, 0x73, 0x33) if it["ok"] else RGBColor(0xB3, 0x1B, 0x1B)
+                p.add_run(it["text"])
+            else:
+                w.add_heading(f"{it['no']}  {it['title']}", 3)
+                p = w.add_paragraph(it["why"])
+                p.paragraph_format.keep_with_next = True
+                plain = not re.search(r"[a-zA-Z\\]", it["formula"])       # a fixed code value, no formula
+                if not plain:
+                    eq(f"{it['sym']} = {it['formula']}")
+                if it["sub"] != it["formula"] and not plain:
+                    eq(f"{it['sym']} = {it['sub']}")
+                p = eq(f"{it['sym']} = {it['value']}", it["unit"])
+                for r in p.runs:
+                    r.bold = True
+                rows = [[(it["sym"],), it["meaning"], it["value"], it["unit"] or "–"]] if it["meaning"] else []
+                rows += [[(a,), m, v_, u_] for a, m, v_, u_ in it["where"]]
+                table(["Symbol", "Meaning", "Value", "Unit"], rows, [2.4, 9.2, 2.8, 2.2], keep=True)
+                foot = []
+                if it["ref"]:
+                    foot.append("Reference: " + it["ref"] + (" (VERIFY against the printed code)." if it["verify"] else "."))
+                if it["note"]:
+                    foot.append(it["note"])
+                if foot:
+                    w.add_paragraph(" ".join(foot))
+        if part.letter == "B":
+            w.add_picture(fig_girder(inp, doc["res"]["girders"]), width=Cm(11.5))
+            w.paragraphs[-1].paragraph_format.keep_with_next = True
+            w.add_paragraph("Figure 2. Main girder with the steel provided. Links are drawn as one outer loop for clarity.")
+
+    w.add_heading("Summary of checks", 1).paragraph_format.page_break_before = True
+    table(["Element", "Check", "Result"], [[a, t_, "PASS" if ok else "FAIL"] for a, t_, ok, _ in doc["checks"]], [4.2, 10.2, 2.2])
+    w.add_heading("What this design does not cover", 2)
+    for x in doc["limits"]:
+        w.add_paragraph(x, style="List Bullet")
+    w.add_heading("Values to verify in the printed code", 2)
+    w.add_paragraph("These coefficients were not copied from the printed code book. Check each one before relying on the result. The crack control tables (IRC 112 Tables 12.2 and 12.3) belong to this list too.")
+    table(["Step", "Item", "Where to look"], [list(x) for x in doc["verify"]], [1.8, 6.6, 8.2])
+    w.add_heading("All symbols", 1)
+    table(["Symbol", "Meaning"], [[(a,), m] for a, m in doc["symbols"]], [3, 13.6])
+
+    fp = sec.footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    fp.add_run("Bridge design tool v1. Study use only.   Page ")
+    field(fp, "PAGE")
+    w.core_properties.title, w.core_properties.author = f"Design document: {doc['name']}", "Bridge design tool"
+    out = io.BytesIO()
+    w.save(out)
+    return out.getvalue()
+
+
+# ======================================================= compact report ====
+def to_report_docx(doc):
+    """Compact design report: summary, design data, then per member the design
+    forces, one table row per step (formula, values, result, IRC clause), the
+    checks, and the symbols used. Returns the Word file as bytes."""
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    NAVY, GREY, OKC, NGC = RGBColor(0x1F, 0x3A, 0x5F), RGBColor(0x55, 0x5F, 0x6B), RGBColor(0x13, 0x73, 0x33), RGBColor(0xB3, 0x1B, 0x1B)
+    w = Document()
+    sec = w.sections[0]
+    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+    sec.left_margin = sec.right_margin = Cm(1.8)
+    sec.top_margin, sec.bottom_margin = Cm(1.8), Cm(1.6)
+    st = w.styles
+    st["Normal"].font.name, st["Normal"].font.size = "Calibri", Pt(10)
+    st["Normal"].paragraph_format.space_after = Pt(3)
+    for n, sz, bf in (("Title", 22, 0), ("Heading 1", 14, 14), ("Heading 2", 11.5, 10)):
+        h = st[n]
+        h.font.name, h.font.size, h.font.color.rgb, h.font.bold = "Calibri", Pt(sz), NAVY, True
+        rf = h.element.get_or_add_rPr().get_or_add_rFonts()
+        for a in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+            rf.attrib.pop(qn(a), None)
+        h.paragraph_format.space_before, h.paragraph_format.space_after = Pt(bf), Pt(4)
+        h.paragraph_format.keep_with_next = True
+
+    def shade(cell, col):
+        sh = OxmlElement("w:shd"); sh.set(qn("w:val"), "clear"); sh.set(qn("w:fill"), col)
+        cell._tc.get_or_add_tcPr().append(sh)
+
+    def small(el, half_pts=19):
+        for mr in el.iter(f"{{{_M}}}r"):
+            rpr = OxmlElement("w:rPr")
+            for tag in ("w:sz", "w:szCs"):
+                x = OxmlElement(tag); x.set(qn("w:val"), str(half_pts)); rpr.append(x)
+            t_ = mr.find(f"{{{_M}}}t")
+            t_.addprevious(rpr)
+        return el
+
+    def put(cell, val, size=9, bold=False, color=None, first=True):
+        p = cell.paragraphs[0] if first else cell.add_paragraph()
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.space_before = Pt(1)
+        if isinstance(val, tuple):
+            sz = fit(val[0]) if len(val) == 1 else val[1]
+            p._p.append(small(_omml(val[0]), int(sz * 2)))
+        else:
+            r = p.add_run(str(val)); r.font.size, r.bold = Pt(size), bold
+            if color is not None:
+                r.font.color.rgb = color
+        return p
+
+    def table(head, widths, rows=(), size=9):
+        tb = w.add_table(rows=1, cols=len(head))
+        tb.style, tb.alignment, tb.autofit = "Table Grid", WD_TABLE_ALIGNMENT.CENTER, False
+        bd = OxmlElement("w:tblBorders")
+        for e in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            x = OxmlElement(f"w:{e}")
+            for a, v_ in (("val", "single"), ("sz", "4"), ("color", "B8C0CA")):
+                x.set(qn(f"w:{a}"), v_)
+            bd.append(x)
+        old = tb._tbl.tblPr.find(qn("w:tblBorders"))
+        if old is not None:
+            tb._tbl.tblPr.remove(old)
+        tb._tbl.tblPr.append(bd)
+        tb.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+        for j, h in enumerate(head):
+            c = tb.rows[0].cells[j]
+            put(c, h, size, True); shade(c, "DCE3EC")
+        for j, wd in enumerate(widths):
+            tb.columns[j].width = Cm(wd)
+            for c in tb.columns[j].cells:
+                c.width = Cm(wd)
+        for row in rows:
+            add_row(tb, row, widths, size)
+        return tb
+
+    def add_row(tb, row, widths, size=9, fill=None, bold_last=False):
+        rr = tb.add_row()
+        rr._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+        for j, val in enumerate(row):
+            c = rr.cells[j]; c.width = Cm(widths[j])
+            if isinstance(val, list):
+                for k, v_ in enumerate(val):
+                    put(c, v_, size - (1 if (k and not isinstance(v_, tuple)) else 0), color=GREY if (k and not isinstance(v_, tuple)) else None, first=k == 0)
+            elif isinstance(val, dict):
+                put(c, val["t"], size, val.get("b", False), val.get("c"))
+            else:
+                put(c, val, size, bold_last and j == len(row) - 1)
+            if fill:
+                shade(c, fill)
+        return rr
+
+    def band(tb, text, widths, fill="EEF2F7"):
+        rr = tb.add_row()
+        a = rr.cells[0].merge(rr.cells[-1])
+        put(a, text, 9, True, NAVY); shade(a, fill)
+
+    def gap(h=4):
+        p = w.add_paragraph(); p.paragraph_format.space_after = Pt(0); p.paragraph_format.line_spacing = Pt(h)
+
+    def field(par, code):
+        for kind, txt in (("begin", None), (None, code), ("separate", None), ("t", "1"), ("end", None)):
+            r = par.add_run(); r.font.size = Pt(8)
+            if kind in ("begin", "separate", "end"):
+                f = OxmlElement("w:fldChar"); f.set(qn("w:fldCharType"), kind); r._r.append(f)
+            elif kind == "t":
+                r.text = txt
+            else:
+                i = OxmlElement("w:instrText"); i.set(qn("xml:space"), "preserve"); i.text = txt; r._r.append(i)
+
+    inp, res = doc["inp"], doc["res"]
+    checks_all = [(p, i) for p in doc["parts"] for i in p.items if i["kind"] == "check" and not i.get("info")]
+    n_ng = sum(not i["ok"] for _, i in checks_all)
+    FW = [1.0, 3.2, 9.0, 2.3, 1.9]
+
+    def vis(tex):
+        """Rough printed width of a LaTeX string, in characters (fractions stack)."""
+        t = re.sub(r"\\(left|right|text|quad|,)", "", tex)
+        t = re.sub(r"\^\{([^{}]*)\}", lambda m: "x" * ((len(m.group(1)) + 1) // 2), t)
+        for _ in range(6):
+            t = re.sub(r"\\frac\{([^{}]*)\}\{([^{}]*)\}", lambda m: "x" * max(len(m.group(1)), len(m.group(2))), t)
+            t = re.sub(r"\\sqrt\{([^{}]*)\}", lambda m: "x" * (len(m.group(1)) + 1), t)
+        t = re.sub(r"\\(times|le|ge|cdot)", "xxx", t)
+        t = re.sub(r"\\[a-zA-Z]+", "x", t)
+        t = re.sub(r"[-+=()]", "xx", t)
+        return len(re.sub(r"[{}_ ]", "", t))
+
+    def split(tex):
+        """Break a long equation into two lines at a top-level × + or − near its middle."""
+        depth, cuts = 0, []
+        i = 0
+        while i < len(tex):
+            if tex.startswith(r"\left", i) or tex[i] in "{(":
+                depth += 1
+            elif tex.startswith(r"\right", i) or tex[i] in "})":
+                depth -= 1
+            elif depth == 0 and i > 0:
+                for op in (r" \times ", " + ", " - "):
+                    if tex.startswith(op, i):
+                        cuts.append((i, op))
+            i += 1
+        if not cuts:
+            return [tex]
+        k, op = min(cuts, key=lambda c: abs(c[0] - len(tex) * 0.55))
+        return [tex[:k], r"\text{        }" + op.strip() + " " + tex[k + len(op):]]
+
+    def fit(tex):
+        n = vis(tex)
+        return 9 if n <= 54 else 8 if n <= 61 else 7 if n <= 70 else 6.5 if n <= 76 else 6        # calculation table: No, item, equation, result, reference
+
+    # ---------------------------------------------------------- header --
+    hp = sec.header.paragraphs[0]
+    hp.text = ""
+    r = hp.add_run(f"Design report  ·  {doc['name']}"); r.font.size, r.font.color.rgb = Pt(8), GREY
+    fp = sec.footer.paragraphs[0]; fp.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    r = fp.add_run("Bridge design tool v1 · study use, not for construction · Page "); r.font.size, r.font.color.rgb = Pt(8), GREY
+    field(fp, "PAGE")
+
+    # ---------------------------------------------------- 1 summary -----
+    w.add_paragraph("Design report", style="Title")
+    p = w.add_paragraph(); r = p.add_run(f"RCC T-girder bridge superstructure, {num(inp.span)} m span"); r.font.size = Pt(13)
+    tb = table(["Item", "Details"], [4.2, 13.2], [
+        ["Project", doc["name"]], ["Structure", f"Simply supported RCC T-girder deck, {inp.n_girders} girders, cross girders at {num(inp.cross_girder_spacing)} m"],
+        ["Design codes", "IRC 6 (loads), IRC 112 (concrete design)"],
+        ["Method", "Deck slab: Pigeaud's method and effective width (IRC 112 Annexure B-3). Girders: Courbon's method, checked by a grillage analysis"],
+        ["Units", "kN, m, mm, N/mm² (as stated in each row)"], ["Date", f"{datetime.date.today():%d %B %Y}"]])
+    gap(8)
+    w.add_heading("1  Summary of design checks", 1)
+    p = w.add_paragraph()
+    r = p.add_run(f"{len(checks_all) - n_ng} of {len(checks_all)} checks are OK." + (f" {n_ng} NOT OK (NG): the design must be revised." if n_ng else ""))
+    r.bold = True; r.font.color.rgb = NGC if n_ng else OKC
+    W7 = [2.6, 6.0, 2.0, 2.0, 1.7, 1.5, 1.6]
+    tb = table(["Member", "Check", "Demand", "Capacity", "Unit", "Ratio", "Result"], W7)
+    for part, i in checks_all:
+        ratio = i["demand"] / i["cap"] if i["cap"] else float("nan")
+        if part.letter == "D":
+            ratio = i["cap"] and 1 / (i["cap"])
+        add_row(tb, [part.title if part.letter != "D" else "Load sharing", i["title"].rstrip("?"), num(i["demand"]), num(i["cap"]), i["unit"] or "–",
+                     f"{ratio:.2f}", {"t": "OK" if i["ok"] else "NG", "b": True, "c": OKC if i["ok"] else NGC}], W7, fill=None if i["ok"] else "FBE3E1")
+    p = w.add_paragraph(); r = p.add_run("Ratio = demand ÷ capacity. OK when the ratio is 1.00 or less. For the load-sharing check, the ratio is grillage ÷ Courbon."); r.font.size, r.font.color.rgb = Pt(8.5), GREY
+    gap(6)
+    tb = table(["Member", "Reinforcement provided", "Design forces (ULS)"], [2.8, 8.6, 6.0], [list(x) for x in doc["summary"]])
+    gap(6)
+    w.add_picture(fig_section(inp, res["girders"]["tracks"]), width=Cm(14))
+    w.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p = w.add_paragraph("Figure 1. Cross-section, with the Class AA vehicle in its worst position for girder A."); p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.runs[0].font.size = Pt(8.5)
+    for x in doc["warnings"]:
+        w.add_paragraph("Note: " + x).runs[0].font.size = Pt(9)
+
+    # ------------------------------------------------- 2 design data ----
+    w.add_heading("2  Design data", 1).paragraph_format.page_break_before = True
+    w.add_heading("2.1  Geometry", 2)
+    table(["Item", "Value"], [5.4, 12.0], [list(x) for x in doc["data"][:7]] + [list(doc["data"][-1])])
+    w.add_heading("2.2  Materials", 2)
+    table(["Property", "Symbol", "Value", "Reference"], [6.2, 2.0, 3.2, 6.0], [[a, (b,) if b else "–", c, d] for a, b, c, d in doc["materials"]])
+    w.add_heading("2.3  Loads", 2)
+    table(["Load", "Value", "Reference"], [3.6, 9.4, 4.4], [list(x) for x in doc["loads"]])
+    w.add_heading("2.4  Load combinations", 2)
+    table(["Combination", "Factors", "Used for", "Reference"], [3.0, 3.6, 5.2, 5.6], [list(x) for x in doc["combos"]])
+    gap(4)
+    p = w.add_paragraph(); r = p.add_run("How to read the calculation tables: each row gives the item, its formula, the same formula with the numbers put in, the result, and the code clause it comes from. "
+                                         "Every symbol is explained in the notation table at the end of its section, and the abbreviations are listed below. "
+                                         "References marked (verify) were not copied from the printed code and must be checked."); r.font.size = Pt(9)
+    w.add_heading("2.5  Abbreviations", 2)
+    table(["Short form", "Meaning", "Short form", "Meaning"], [2.0, 6.7, 2.0, 6.7],
+          [[*ABBREVIATIONS[k], *(ABBREVIATIONS[k + 8] if k + 8 < len(ABBREVIATIONS) else ("", ""))] for k in range(8)], size=8.5)
+
+    # ---------------------------------------------- 3.. member sections --
+    for no, part in enumerate(doc["parts"], start=3):
+        w.add_heading(f"{no}  {part.title}", 1).paragraph_format.page_break_before = part.letter != "D"
+        p = w.add_paragraph(part.intro); p.runs[0].font.size = Pt(9.5)
+        sub = 1
+        if part.letter in doc["forces"]:
+            w.add_heading(f"{no}.{sub}  Design forces", 2); sub += 1
+            tb = table(["Action", "Unit", "Dead load (DL)", "Live load (LL), incl. impact", "ULS = 1.35 DL + 1.5 LL"], [4.6, 2.0, 3.0, 4.0, 3.8])
+            for a, u, d_, l_, u_ in doc["forces"][part.letter]:
+                add_row(tb, [a, u, num(d_), num(l_), {"t": num(u_), "b": True}], [4.6, 2.0, 3.0, 4.0, 3.8])
+            if part.letter == "B":
+                gap(4)
+                w.add_picture(fig_girder(inp, res["girders"]), width=Cm(8))
+                w.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p = w.add_paragraph("Figure 2. Main girder section with the steel provided."); p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.runs[0].font.size = Pt(8.5)
+        w.add_heading(f"{no}.{sub}  Calculation and checks", 2); sub += 1
+        tb = table(["No.", "Item", "Formula and values", "Result", "Reference"], FW)
+        syms = {}
+        for it in part.items:
+            if it["kind"] == "head":
+                band(tb, it["text"], FW)
+            elif it["kind"] == "check":
+                info = it.get("info")
+                res_ = {"t": "–" if info else ("OK" if it["ok"] else "NG"), "b": True, "c": None if info else (OKC if it["ok"] else NGC)}
+                add_row(tb, ["", {"t": it["title"], "b": True}, [(it["eq"] + (rf"\text{{ {it['unit']}}}" if it["unit"] else ""),), it["text"]], res_, ""], FW,
+                        fill="F1F7F2" if (it["ok"] or info) else "FBE3E1")
+            else:
+                eq = [(f"{it['sym']} = {it['formula']}",)]
+                plain = not re.search(r"[a-zA-Z\\]", it["formula"])
+                if plain:
+                    eq = [(f"{it['sym']} = {it['value']}",)]
+                elif it["sub"] != it["formula"]:
+                    line = f"{it['sym']} = {it['sub']}"
+                    eq += [(x,) for x in (split(line) if vis(line) > 54 else [line])]
+                if it["note"]:
+                    eq.append(it["note"])
+                ref = (it["ref"] or "–") + (" (verify)" if it["verify"] else "")
+                add_row(tb, [it["no"], it["title"], eq, {"t": f"{it['value']} {it['unit']}".strip(), "b": True}, ref], FW)
+                syms[it["sym"]] = it["meaning"] or SYM.get(it["sym"], "")
+                for a, m_, _, _ in it["where"]:
+                    syms[a] = m_
+        w.add_heading(f"{no}.{sub}  Notation for section {no}", 2)
+        items = sorted(((a, m_) for a, m_ in syms.items() if m_), key=lambda kv: re.sub(r"[\\{}_,]", "", kv[0]).lower())
+        half = (len(items) + 1) // 2
+        rows = [[(items[k][0],), items[k][1], *(((items[k + half][0],), items[k + half][1]) if k + half < len(items) else ("", ""))] for k in range(half)]
+        table(["Symbol", "Meaning", "Symbol", "Meaning"], [1.8, 6.9, 1.8, 6.9], rows, size=8.5)
+
+    # ------------------------------------------------------- notes ------
+    w.add_heading(f"{len(doc['parts']) + 3}  Notes", 1).paragraph_format.page_break_before = True
+    w.add_heading("Not covered by this design", 2)
+    for x in doc["limits"]:
+        w.add_paragraph(x, style="List Bullet").runs[0].font.size = Pt(9.5)
+    w.add_heading("Values to verify in the printed code", 2)
+    p = w.add_paragraph("These coefficients were not copied from the printed code. Check each one before relying on the results. The crack control tables (IRC 112 Tables 12.2 and 12.3) belong to this list too.")
+    p.runs[0].font.size = Pt(9.5)
+    table(["Step", "Item", "Reference"], [1.6, 7.4, 8.4], [list(x) for x in doc["verify"]])
+    w.core_properties.title, w.core_properties.author = f"Design report: {doc['name']}", "Bridge design tool"
+    out = io.BytesIO()
+    w.save(out)
+    return out.getvalue()
