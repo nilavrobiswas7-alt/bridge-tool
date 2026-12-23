@@ -19,8 +19,10 @@ try:
     from bridgedesign import irc
     from validation.example_8_7 import EXAMPLE_8_7, compare, comparison_html
     from bridgedesign.model3d import build_model, bar_schedule, LAYERS
+    from bridgedesign.designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
 except ImportError:
     from model3d import build_model, bar_schedule, LAYERS
+    from designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
     from inputs import BridgeInput, validate_scope
     from engine import run_design
     from report import render_report
@@ -91,7 +93,12 @@ if problems:
         st.markdown(f"- {p}")
     st.stop()
 
-res = run_design(inp)
+try:
+    res = run_design(inp)
+except ValueError as err:
+    st.title("RCC T-girder bridge design")
+    st.error(f"This bridge cannot be designed with these inputs. {err}")
+    st.stop()
 log = res["log"]
 s, g, c, gr = res["slab"], res["girders"], res["cross"], res["grillage"]
 used = res["input"]          # engine may adjust e.g. effective cover
@@ -118,7 +125,12 @@ checks = [
     check("Cross girders", "Bending steel", c["Ast"], c["nbar"] * area(inp.cross_girder_bar_mm), "mm²"),
 ]
 n_fail = sum(ch["Status"] == "Fail" for ch in checks)
-notes = [w for w in log.warnings if "V_Rd,c" not in w]
+_dm, _sm = log.get("\\phi_{max}", "Deck slab"), log.get("s_{max}", "Deck slab")
+checks.insert(3, check("Deck slab", "Crack control: bar size", inp.slab_bar_mm, _dm, "mm"))
+checks.insert(4, check("Deck slab", "Crack control: bar spacing", s["spacing"], _sm, "mm"))
+checks.insert(5, check("Deck slab", "Effective depth", log.get("d_{req}", "Deck slab"), s["d"], "mm"))
+n_fail = sum(ch["Status"] == "Fail" for ch in checks)
+notes = [w for w in log.warnings if not any(k in w for k in ("V_Rd,c", "crack control", "effective depth"))]
 
 # ------------------------------------------------------------------ header --
 st.title("RCC T-girder bridge design")
@@ -238,7 +250,7 @@ def checks_table(rows, show_element=True):
 
 
 # -------------------------------------------------------------------- tabs --
-names = ["Overview", "3D model", "Deck slab", "Main girders", "Cross girders"]
+names = ["Overview", "3D model", "Design document", "Deck slab", "Main girders", "Cross girders"]
 names += ["Validation vs textbook"] if example else []
 names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
@@ -294,6 +306,61 @@ with tabs["3D model"]:
     st.download_button("Download 3D model (interactive HTML)",
                        fig3d.to_html(include_plotlyjs="cdn", full_html=True),
                        file_name="bridge_3d_model.html", mime="text/html")
+
+with tabs["Design document"]:
+    doc = build_document(used, res)
+    st.markdown("#### Design document: the whole calculation, step by step")
+    st.markdown("Each step says why it is needed, then shows the formula, the same formula with your numbers, "
+                "and the answer. Every symbol is explained beside it.")
+    if doc["mismatch"]:
+        st.error("The document does not agree with the design engine at steps "
+                 + ", ".join(x[0] for x in doc["mismatch"]) + ". Do not use it; please report this.")
+    try:
+        WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        d1, d2 = st.columns(2)
+        with d1:
+            st.download_button("Download design report (Word)", to_report_docx(doc), file_name="design_report.docx",
+                               mime=WORD, type="primary", width="stretch")
+            st.caption("About 20 pages: summary of checks, design data, then per member the design forces and one "
+                       "table row per step with formula, values, result and IRC clause. Symbols are listed per section.")
+        with d2:
+            st.download_button("Download detailed calculation (Word)", to_docx(doc), file_name="detailed_calculation.docx",
+                               mime=WORD, width="stretch")
+            st.caption("Every step written out with an explanation, for learning or for a full check.")
+        st.caption("The equations can be edited in Word. For a PDF, use File → Save As → PDF in Word.")
+    except ImportError:
+        st.info("To download the Word file, install the library: py -m pip install python-docx")
+    with st.expander("Abbreviations"):
+        st.table(pd.DataFrame(ABBREVIATIONS, columns=["Short form", "Meaning"]).set_index("Short form"))
+    pick = st.radio("Part", [f"{p.letter}. {p.title}" for p in doc["parts"]], horizontal=True)
+    part = next(p for p in doc["parts"] if pick.startswith(p.letter))
+    st.markdown(part.intro)
+    for it in part.items:
+        if it["kind"] == "head":
+            st.markdown(f"##### {it['text']}")
+        elif it["kind"] == "check":
+            msg = f"**{it['title']}**  \n${it['eq']}$ {it['unit']}  \n{it['text']}"
+            (st.info if it.get("info") else st.success if it["ok"] else st.error)(msg)
+        else:
+            with st.container(border=True):
+                left, right = st.columns([1, 1])
+                with left:
+                    st.markdown(f"**{it['no']}  {it['title']}**  \n{it['why']}")
+                    unit = rf"\ \text{{{it['unit']}}}" if it["unit"] else ""
+                    rhs = [x for x in dict.fromkeys([it["formula"], it["sub"]]) if any(ch.isalpha() for ch in x)]
+                    lines = rhs + [rf"\mathbf{{{it['value']}}}{unit}"]
+                    st.latex(rf"\begin{{aligned}} {it['sym']} &= " + r" \\[4pt] &= ".join(lines) + r" \end{aligned}")
+                    foot = []
+                    if it["ref"]:
+                        foot.append("Reference: " + it["ref"] + (" ⚠ verify in the printed code" if it["verify"] else ""))
+                    if it["note"]:
+                        foot.append(it["note"])
+                    if foot:
+                        st.caption("  \n".join(foot))
+                with right:
+                    rows = ([(it["sym"], it["meaning"], it["value"], it["unit"])] if it["meaning"] else []) + it["where"]
+                    st.markdown("| Symbol | Meaning | Value |\n|---|---|---|\n" + "\n".join(
+                        f"| ${a}$ | {m} | {(v + '\u00a0' + un) if un != '–' else v} |" for a, m, v, un in rows))
 
 with tabs["Deck slab"]:
     k = st.columns(4)
