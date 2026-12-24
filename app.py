@@ -1,7 +1,7 @@
 """Streamlit interface for the RCC T-girder bridge design engine (v1).
 
 Run:  streamlit run app.py
-Works with the files either in package folders (bridgedesign/, validation/)
+Works with the files either in the package folder (bridgedesign/)
 or all in one folder (as on GitHub).
 """
 import math
@@ -17,7 +17,6 @@ try:
     from bridgedesign.staad import write_std
     from bridgedesign.design import courbon_factors
     from bridgedesign import irc
-    from validation.example_8_7 import EXAMPLE_8_7, compare, comparison_html
     from bridgedesign.model3d import build_model, bar_schedule, LAYERS
     from bridgedesign.designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
 except ImportError:
@@ -29,7 +28,6 @@ except ImportError:
     from staad import write_std
     from design import courbon_factors
     import irc
-    from example_8_7 import EXAMPLE_8_7, compare, comparison_html
 
 st.set_page_config(page_title="RCC T-girder bridge design", page_icon="🌉", layout="wide")
 st.markdown("""
@@ -46,52 +44,43 @@ AA = irc.CLASS_AA_TRACKED
 # ------------------------------------------------------------------ inputs --
 with st.sidebar:
     st.header("Bridge inputs")
-    mode = st.radio("Start from", ["Textbook Example 8.7", "My own bridge"],
-                    help="Example 8.7 reproduces the worked example from your slides and "
-                         "compares every value with the book. Choose 'My own bridge' to change inputs.")
-    example = mode == "Textbook Example 8.7"
-    base = EXAMPLE_8_7 if example else BridgeInput()
-    lock = example
+    title = st.text_input("Bridge name", "RCC T-girder bridge")
+    base = BridgeInput()
 
     with st.expander("Geometry", expanded=True):
-        span = st.number_input("Span, c/c of bearings (m)", 10.0, 25.0, base.span, 0.5, disabled=lock,
+        span = st.number_input("Span, c/c of bearings (m)", 10.0, 25.0, base.span, 0.5,
                                help="v1 covers 10–25 m, the economical range for RCC T-girders.")
-        cw = st.number_input("Carriageway width (m)", 5.5, 11.0, base.carriageway, 0.25, disabled=lock)
-        ng = st.number_input("Number of girders", 3, 6, base.n_girders, disabled=lock)
-        sp = st.number_input("Girder spacing (m)", 1.8, 3.5, base.girder_spacing, 0.1, disabled=lock)
-        auto_d = st.checkbox("Girder depth = span / 10", value=True, disabled=lock)
-        depth = None if auto_d else st.number_input("Girder depth (m)", 0.8, 3.0, round(span / 10, 2), 0.05,
-                                                     disabled=lock)
-        slab_t = st.number_input("Deck slab thickness (m)", 0.18, 0.30, base.slab_thickness, 0.01, disabled=lock)
-        cgs = st.number_input("Cross girder spacing (m)", 3.0, 6.0, base.cross_girder_spacing, 0.5, disabled=lock)
+        cw = st.number_input("Carriageway width (m)", 5.5, 11.0, base.carriageway, 0.25)
+        ng = st.number_input("Number of girders", 3, 6, base.n_girders)
+        sp = st.number_input("Girder spacing (m)", 1.8, 3.5, base.girder_spacing, 0.1)
+        auto_d = st.checkbox("Girder depth = span / 10", value=True)
+        depth = None if auto_d else st.number_input("Girder depth (m)", 0.8, 3.0, round(span / 10, 2), 0.05)
+        slab_t = st.number_input("Deck slab thickness (m)", 0.18, 0.30, base.slab_thickness, 0.01)
+        cgs = st.number_input("Cross girder spacing (m)", 3.0, 6.0, base.cross_girder_spacing, 0.5)
 
     with st.expander("Materials"):
-        fck = st.selectbox("Concrete grade", [25, 30, 35, 40, 45, 50], index=0, disabled=lock,
+        fck = st.selectbox("Concrete grade", [25, 30, 35, 40, 45, 50], index=0,
                            format_func=lambda v: f"M{v}")
-        fyk = st.selectbox("Steel grade", [415, 500], index=0, disabled=lock,
+        fyk = st.selectbox("Steel grade", [415, 500], index=0,
                            format_func=lambda v: f"Fe {v}")
 
     with st.expander("Reinforcement choices"):
-        slab_bar = st.selectbox("Deck slab main bar (mm)", [12, 16, 20], index=1, disabled=lock)
-        girder_bar = st.selectbox("Girder main bar (mm)", [20, 25, 32], index=1, disabled=lock)
-        stirrup = st.selectbox("Girder link bar (mm)", [8, 10, 12], index=1, disabled=lock)
+        slab_bar = st.selectbox("Deck slab main bar (mm)", [12, 16, 20], index=1)
+        girder_bar = st.selectbox("Girder main bar (mm)", [20, 25, 32], index=1)
+        stirrup = st.selectbox("Girder link bar (mm)", [8, 10, 12], index=1)
 
     with st.expander("Code values used"):
-        if example:
-            st.caption("Example 8.7 keeps the textbook's choices so it can be compared with the book: "
-                       "concrete 24 kN/m³, 1.35 on surfacing, Poisson's ratio 0.15, cross girder impact from the bridge span.")
-        else:
-            st.caption("Concrete 25 kN/m³ and asphalt 22 kN/m³ (IRC 6:2017 Cl. 203); load factors 1.35 structure, "
-                       "1.75 surfacing, 1.5 live load (IRC 6:2017 Table B.2); SLS 1.2 on surfacing (Table B.3); "
-                       "Poisson's ratio 0.2 (IRC 112:2020 B3.1); E_c from IRC 112:2020 Table 6.5.")
+        st.caption("Concrete 25 kN/m³ and asphalt 22 kN/m³ (IRC 6:2017 Cl. 203); load factors 1.35 structure, "
+                   "1.75 surfacing, 1.5 live load (IRC 6:2017 Table B.2); SLS 1.2 on surfacing (Table B.3); "
+                   "Poisson's ratio 0.2 (IRC 112:2020 B3.1); E_c from IRC 112:2020 Table 6.5.")
     st.caption("Loading: IRC Class AA tracked (v1). Codes: IRC 6:2017, IRC 112:2020.")
 
-inp = EXAMPLE_8_7 if example else BridgeInput(
-    name="Example 8.7: 16 m RCC T-beam bridge" if example else f"{span:g} m RCC T-girder bridge",
+inp = BridgeInput(
+    name=title.strip() or f"{span:g} m RCC T-girder bridge",
     span=span, carriageway=cw, n_girders=int(ng), girder_spacing=sp, girder_depth=depth,
     slab_thickness=slab_t, cross_girder_spacing=cgs, fck=float(fck), fyk=float(fyk),
     slab_bar_mm=float(slab_bar), girder_bar_mm=float(girder_bar), stirrup_bar_mm=float(stirrup),
-    slab_bar_spacing_mm=150 if example else None)
+    slab_bar_spacing_mm=None)
 
 problems = validate_scope(inp)
 if problems:
@@ -159,8 +148,6 @@ if n_fail:
         if ch["Status"] == "Fail":
             st.error(f"**{ch['Element']}: {ch['Check']}** — demand {ch['Demand']:.1f} {ch['Unit']} "
                      f"exceeds capacity {ch['Capacity']:.1f} {ch['Unit']}.")
-    if example:
-        st.caption("This failure is in the textbook's own design. See the Validation tab.")
 for w in notes:
     st.info(w)
 
@@ -262,7 +249,6 @@ def checks_table(rows, show_element=True):
 
 # -------------------------------------------------------------------- tabs --
 names = ["Overview", "3D model", "Design document", "Deck slab", "Main girders", "Cross girders"]
-names += ["Validation vs textbook"] if example else []
 names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
 
@@ -402,27 +388,11 @@ with tabs["Cross girders"]:
     steps_table("Cross girders")
 
 extra = ""
-if example:
-    with tabs["Validation vs textbook"]:
-        rows = compare(res)
-        n = {k: sum(r["status"] == k for r in rows) for k in ("match", "close", "differs")}
-        v = st.columns(3)
-        v[0].metric("Within 2% of the book", n["match"])
-        v[1].metric("Within 5%", n["close"])
-        v[2].metric("Differ, with reason", n["differs"])
-        df = pd.DataFrame(rows)[["section", "symbol", "book", "engine", "diff", "status", "slide", "why"]]
-        df.columns = ["Element", "Quantity", "Book", "Engine", "Diff %", "Status", "Slide", "Reason for difference"]
-        df["Status"] = df["Status"].map({"match": "🟢 match", "close": "🟡 close", "differs": "🔴 differs"})
-        st.dataframe(df, hide_index=True, width="stretch", column_config={
-            "Engine": st.column_config.NumberColumn(format="%.4g"),
-            "Diff %": st.column_config.NumberColumn(format="%+.1f"),
-            "Reason for difference": st.column_config.TextColumn(width="large")})
-        extra = comparison_html(rows)
 
 with tabs["Calculation log"]:
     st.dataframe(pd.DataFrame([{"Element": x.section, "Quantity": x.name, "Value": round(x.value, 4),
                                 "Unit": x.unit, "Clause": x.clause, "Note": x.note,
-                                "Note": "method (IS 456)" if x.verify else ""} for x in log.steps]),
+                                "Method": "IS 456 / textbook" if x.verify else ""} for x in log.steps]),
                  hide_index=True, width="stretch", height=600)
 
 with tabs["Downloads"]:
