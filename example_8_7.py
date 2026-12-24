@@ -19,7 +19,11 @@ from staad import write_std
 # the same spacing so the checks that follow are comparable.
 EXAMPLE_8_7 = BridgeInput(name="Example 8.7: 16 m RCC T-beam bridge (Class AA tracked)",
                           span=16.0, carriageway=7.5, n_girders=3, girder_spacing=2.5,
-                          slab_bar_spacing_mm=150)
+                          slab_bar_spacing_mm=150,
+                          # Choices the textbook made that differ from IRC 6:2017 / IRC 112:2020,
+                          # kept here so the example can be compared with the book:
+                          gamma_concrete=24.0, gamma_surfacing_uls=1.35, gamma_surfacing_sls=1.0,
+                          poisson=0.15, cross_girder_impact_own_span=False)
 
 # (section, symbol, book value, slide, why the engine may differ)
 BOOK = [
@@ -31,7 +35,7 @@ BOOK = [
     ("Deck slab", "m_{2d}", 0.015, 40, "Chart reading."),
     ("Deck slab", "M_{BD}", 2.688, 40, ""),
     ("Deck slab", "M_{LD}", 1.174, 40, "Follows the Pigeaud coefficients."),
-    ("Deck slab", "b_{eff}", 5.0, 39, "α: engine table gives 2.91 at ratio 1.68, book uses 2.52. Check the α table in IRC 112 Annex B."),
+    ("Deck slab", "b_{eff}", 5.0, 39, "α: engine table gives 2.55 at ratio 1.68, book uses 2.52."),
     ("Deck slab", "V_{BL}", 59.5, 39, "Follows b_eff."),
     ("Deck slab", "V_{BD}", 7.216, 40, ""),
     ("Deck slab", "M_u", 50.13, 41, "Follows M_BL."),

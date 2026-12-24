@@ -1,11 +1,14 @@
-"""Code provisions (IRC 6 loads, IRC 112 concrete design) used by the engine.
+"""Code provisions (IRC 6:2017 loads, IRC 112:2020 concrete design) used by the engine.
 
-Every function names its clause. Items marked VERIFY were entered from the
-textbook or from memory and must be checked against the printed code before
-the tool is used for anything other than study.
+Values and clause numbers come from the register in clauses.py, which was
+checked against the printed codes on 24 Dec 2026.
 """
 import math
 import numpy as np
+try:
+    from . import clauses as C
+except ImportError:
+    import clauses as C
 
 # ---------------------------------------------------------------- IRC 6 -----
 CLASS_AA_TRACKED = {
@@ -13,16 +16,17 @@ CLASS_AA_TRACKED = {
     "track_length": 3.6,      # contact length along traffic (m)
     "track_width": 0.85,      # each track (m)
     "track_cc": 2.05,         # centre-to-centre of tracks (m)
-    "clearance_kerb": 1.2,    # min. clearance from kerb face, carriageway >= 7.5 m
-    "clause": "IRC 6, Cl. 204.1 and Annex A (Class AA tracked vehicle)",
+    "clearance_kerb": 1.2,    # IRC 6:2017 Annex A Fig. A-1 Note 4
+    "min_carriageway": 5.3,   # same note
+    "clause": C.ref("class_aa"),
 }
 
-LOAD_FACTORS_ULS = {"dead": 1.35, "live": 1.5,
-                    "clause": "IRC 6, Annex B, Table B.2 (basic combination)"}
+LOAD_FACTORS_ULS = {"dead": 1.35, "surfacing": 1.75, "live": 1.5, "clause": C.ref("uls_basic")}
+LOAD_FACTORS_SLS = {"dead": 1.0, "surfacing": 1.2, "live_rare": 1.0, "live_qp": 0.0, "clause": C.ref("sls")}
 
 
 def impact_tracked(span: float) -> float:
-    """Impact fraction for Class AA / 70R tracked vehicles. IRC 6, Cl. 208.2(a).
+    """Impact fraction for Class AA / 70R tracked vehicles. IRC 6:2017 Cl. 208.3 (RCC).
 
     25% up to 5 m, reducing linearly to 10% at 9 m, 10% beyond.
     """
@@ -34,14 +38,9 @@ def impact_tracked(span: float) -> float:
 
 
 # --------------------------------------------------- Effective width -------
-# Coefficient alpha for effective width of slab under a concentrated load,
-# continuous slabs (IRC 112 Annex B / IRC 21 Cl. 305.16.2). VERIFY: entered
-# from memory; the textbook reads 2.52 at ratio 1.68, which this table does not
-# reproduce. Confirm the table in your code book.
-_ALPHA_RATIO = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0,
-                         1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0])
-_ALPHA_CONT = np.array([0.40, 0.80, 1.16, 1.48, 1.72, 1.96, 2.12, 2.24, 2.36, 2.48,
-                        2.60, 2.64, 2.72, 2.80, 2.84, 2.88, 2.92, 2.96, 3.00, 3.00])
+# Coefficient alpha for effective width, continuous slab: IRC 112:2020 Annexure B-3
+_ALPHA_RATIO = np.array(C.ALPHA_RATIO)
+_ALPHA_CONT = np.array(C.ALPHA_CONT)
 
 
 def alpha_continuous(ratio: float) -> float:
@@ -50,8 +49,13 @@ def alpha_continuous(ratio: float) -> float:
 
 # --------------------------------------------------------------- IRC 112 ----
 def fctm(fck: float) -> float:
-    """Mean axial tensile strength, IRC 112 Table 6.5 (fck <= 60): 0.259 fck^(2/3)."""
-    return 0.259 * fck ** (2 / 3)
+    """Mean axial tensile strength, IRC 112:2020 Table 6.5 (formula only off the table)."""
+    return C.TABLE_6_5[int(fck)][0] if int(fck) in C.TABLE_6_5 else 0.259 * fck ** (2 / 3)
+
+
+def ecm(fck: float) -> float:
+    """Secant modulus of concrete in GPa, IRC 112:2020 Table 6.5 (quartzite/granite aggregate)."""
+    return float(C.TABLE_6_5[int(fck)][1]) if int(fck) in C.TABLE_6_5 else 22 * ((fck + 10) / 10) ** 0.3
 
 
 def fcd(fck: float) -> float:
@@ -75,7 +79,7 @@ def ast_singly(Mu_kNm: float, b_mm: float, d_mm: float, fck: float, fyk: float) 
     bq = -0.87 * fyk * d_mm
     disc = bq * bq - 4 * a * Mu
     if disc < 0:
-        raise ValueError("Section too small: needs compression steel or more depth.")
+        raise ValueError("A section is too shallow for its bending moment. Increase the slab thickness or girder depth.")
     return (-bq - math.sqrt(disc)) / (2 * a)
 
 
@@ -95,7 +99,7 @@ def shear_links(VEd_kN: float, fck: float, fyk: float, bw_mm: float, d_mm: float
     """Vertical links by the variable strut-angle method. IRC 112 Cl. 10.3.3.2.
 
     When VEd > VRd,c the links carry the whole shear (no concrete term).
-    VERIFY: fywd taken as 0.87 fyk and nu1 = 0.6(1 - fck/310).
+    fywd = fyk/1.15 (Cl. 10.3.3.2) and nu1 = 0.6(1 - fck/310) (Eq. 10.6); 1 <= cot theta <= 2.5 (Cl. 10.2.2.2).
     """
     z = 0.9 * d_mm
     nu1 = 0.6 * (1 - fck / 310)
@@ -107,9 +111,9 @@ def shear_links(VEd_kN: float, fck: float, fyk: float, bw_mm: float, d_mm: float
     fywd = 0.87 * fyk
     s = Asw_mm2 * z * fywd * cot / (VEd_kN * 1e3)
     VRdmax = C / (cot + 1 / cot)
-    rho_min = 0.072 * math.sqrt(fck) / fyk          # IRC 112 Cl. 16.5.3 Eq. 16.6
+    rho_min = 0.072 * math.sqrt(fck) / fyk          # IRC 112:2020 Eq. 10.20 / 16.5
     s_min_steel = Asw_mm2 / (rho_min * bw_mm)
-    s_max = min(0.75 * d_mm, s_min_steel)           # IRC 112 Cl. 16.5.3
+    s_max = min(0.75 * d_mm, s_min_steel)           # IRC 112:2020 Cl. 16.5.2(7)
     s_prov = math.floor(min(s, s_max) / 25) * 25
     return {"ok": True, "z": z, "nu1": nu1, "cot": cot, "s_req": s, "s_max": s_max,
             "s_prov": s_prov, "VRdmax": VRdmax,
@@ -117,18 +121,15 @@ def shear_links(VEd_kN: float, fck: float, fyk: float, bw_mm: float, d_mm: float
 
 
 def as_min(fck, fyk, bt_mm, d_mm):
-    """Minimum tension steel. IRC 112 Cl. 16.5.1.1 Eq. 16.7."""
+    """Minimum tension steel. IRC 112:2020 Cl. 16.5.1.1, Eq. 16.1."""
     return max(0.26 * fctm(fck) / fyk * bt_mm * d_mm, 0.0013 * bt_mm * d_mm)
 
 
-# Crack control without direct calculation, w_k = 0.3 mm.
-# IRC 112 Tables 12.2 / 12.3 (same values as EN 1992-1-1 Tables 7.2N / 7.3N).
-# VERIFY against the printed tables.
-_SIG = np.array([160, 200, 240, 280, 320, 360])
-_MAX_DIA = np.array([32, 25, 16, 12, 10, 8])
-_MAX_SPACING = np.array([300, 250, 200, 150, 100, 50])
-
-
+# Crack control without direct calculation, wk = 0.3 mm: IRC 112:2020 Tables 12.2 and 12.3
 def crack_limits(sigma_s: float) -> tuple[float, float]:
-    return (float(np.interp(sigma_s, _SIG, _MAX_DIA)),
-            float(np.interp(sigma_s, _SIG, _MAX_SPACING)))
+    """Largest bar size and spacing allowed. Below 160 MPa the 160 MPa row applies;
+    above 320 MPa the tables give no value, so nothing is allowed (returns 0, 0)."""
+    if sigma_s > C.CRACK_STRESS[-1]:
+        return 0.0, 0.0
+    return (float(np.interp(sigma_s, C.CRACK_STRESS, C.CRACK_MAX_DIA)),
+            float(np.interp(sigma_s, C.CRACK_STRESS, C.CRACK_MAX_SPACING)))
