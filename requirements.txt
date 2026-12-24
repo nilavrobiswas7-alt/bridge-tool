@@ -2,4 +2,6 @@ numpy
 streamlit
 pandas
 plotly
+python-docx
+pillow
 pytest
