@@ -50,13 +50,25 @@ with st.sidebar:
     with st.expander("Geometry", expanded=True):
         span = st.number_input("Span, c/c of bearings (m)", 10.0, 25.0, base.span, 0.5,
                                help="v1 covers 10–25 m, the economical range for RCC T-girders.")
-        cw = st.number_input("Carriageway width (m)", 5.5, 11.0, base.carriageway, 0.25)
+        cw = st.number_input("Carriageway width (m)", 5.5, 13.0, base.carriageway, 0.25,
+                             help="Up to 13.0 m (three design lanes, IRC 6:2017 Table 6).")
         ng = st.number_input("Number of girders", 3, 6, base.n_girders)
         sp = st.number_input("Girder spacing (m)", 1.8, 3.5, base.girder_spacing, 0.1)
+        bw_in = st.number_input("Girder web width (m)", 0.25, 0.60, base.girder_width, 0.05)
         auto_d = st.checkbox("Girder depth = span / 10", value=True)
         depth = None if auto_d else st.number_input("Girder depth (m)", 0.8, 3.0, round(span / 10, 2), 0.05)
         slab_t = st.number_input("Deck slab thickness (m)", 0.18, 0.30, base.slab_thickness, 0.01)
         cgs = st.number_input("Cross girder spacing (m)", 3.0, 6.0, base.cross_girder_spacing, 0.5)
+        cant_t = st.number_input("Cantilever slab thickness at the girder (m)", 0.18, 0.50, 0.30, 0.01,
+                                 help="The overhang tapers from this thickness at the outer girder to the deck slab thickness at the edge.")
+
+    with st.expander("Live load (IRC 6:2017)", expanded=True):
+        st.caption("Each member is designed for the worst of the vehicles and lane combinations below.")
+        VEH = {"AA_T": "Class AA tracked", "AA_W": "Class AA wheeled", "R70_T": "Class 70R tracked", "R70_W": "Class 70R wheeled"}
+        chosen = tuple(k for k, lbl in VEH.items() if st.checkbox(lbl, value=True, key="veh_" + k))
+        use_a = st.checkbox("Class A (one or more lanes)", value=True,
+                            help="Table 6: below 9.6 m, two lanes of Class A are checked as an alternative to one Class AA / 70R; "
+                                 "from 9.6 m, one Class AA / 70R with one lane of Class A, or three lanes of Class A.")
 
     with st.expander("Materials"):
         fck = st.selectbox("Concrete grade", [25, 30, 35, 40, 45, 50], index=0,
@@ -72,15 +84,16 @@ with st.sidebar:
     with st.expander("Code values used"):
         st.caption("Concrete 25 kN/m³ and asphalt 22 kN/m³ (IRC 6:2017 Cl. 203); load factors 1.35 structure, "
                    "1.75 surfacing, 1.5 live load (IRC 6:2017 Table B.2); SLS 1.2 on surfacing (Table B.3); "
-                   "Poisson's ratio 0.2 (IRC 112:2020 B3.1); E_c from IRC 112:2020 Table 6.5.")
-    st.caption("Loading: IRC Class AA tracked (v1). Codes: IRC 6:2017, IRC 112:2020.")
+                   "Poisson's ratio 0.2 (IRC 112:2020 B3.1); E_c from IRC 112:2020 Table 6.5; deflection under the "
+                   "frequent combination (0.75 LL) against span/800 and cantilever/300 (IRC 112:2020 Cl. 12.4).")
+    st.caption("Codes: IRC 6:2017, IRC 112:2020.")
 
 inp = BridgeInput(
     name=title.strip() or f"{span:g} m RCC T-girder bridge",
-    span=span, carriageway=cw, n_girders=int(ng), girder_spacing=sp, girder_depth=depth,
+    span=span, carriageway=cw, n_girders=int(ng), girder_spacing=sp, girder_depth=depth, girder_width=bw_in,
     slab_thickness=slab_t, cross_girder_spacing=cgs, fck=float(fck), fyk=float(fyk),
     slab_bar_mm=float(slab_bar), girder_bar_mm=float(girder_bar), stirrup_bar_mm=float(stirrup),
-    slab_bar_spacing_mm=None)
+    slab_bar_spacing_mm=None, vehicles=chosen, class_a=use_a, cantilever_root_thickness=cant_t)
 
 problems = validate_scope(inp)
 if problems:
@@ -98,6 +111,7 @@ except ValueError as err:
     st.stop()
 log = res["log"]
 s, g, c, gr = res["slab"], res["girders"], res["cross"], res["grillage"]
+k_ = res["cantilever"]
 used = res["input"]          # engine may adjust e.g. effective cover
 
 
@@ -120,8 +134,18 @@ checks = [
     check("Deck slab", "Shear without links", s["Vu"], s["VRdc"], "kN/m"),
     check("Deck slab", "Steel stress, rare combination (≤ 0.8 fyk)", s["sigma_s"], 0.8 * inp.fyk, "N/mm²"),
     check("Main girders", "Bending steel", g["Ast"], g["As_prov"], "mm²"),
-    check("Main girders", "Neutral axis inside flange", g["xu"], inp.slab_thickness * 1000, "mm"),
-    check("Main girders", "Link spacing (provided ≤ required)", g["s_links"], log.get("s_{req}", "Main girders"), "mm"),
+    check("Cantilever slab", "Root depth", log.get("d_{req,c}", "Cantilever slab"), k_["d"], "mm"),
+    check("Cantilever slab", "Top steel", k_["Ast"] if k_["ok_depth"] else float("inf"), k_["As_prov"], "mm²/m"),
+    check("Cantilever slab", "Tip deflection (≤ l/300)", k_["deflection"], k_["deflection_limit"], "mm"),
+    check("Main girders", "Compression zone (x_u ≤ x_u,max)", g["xu"], irc.xu_max_ratio(inp.fyk) * g["d"], "mm"),
+    check("Main girders", "Tension steel ≤ 0.025 A_c", g["As_prov"], g["As_max"], "mm²"),
+    check("Main girders", "Steel stress, rare (≤ 0.8 fyk)", g["sigma_rare"], 0.8 * inp.fyk, "N/mm²"),
+    check("Main girders", "Crack control: bar size", inp.girder_bar_mm, g["phi_max"], "mm"),
+    check("Main girders", "Crack control: bar spacing", g["pitch"], g["s_crack"], "mm"),
+    check("Main girders", "Live load deflection (≤ L/800)", g["deflection"], g["deflection_limit"], "mm"),
+    (check("Main girders", "Link spacing (provided ≤ required)", g["s_links"], log.get("s_{req}", "Main girders"), "mm")
+     if g["s_links"] == g["s_links"] else
+     check("Main girders", "Web crushing in shear (increase width or depth)", max(g["Vu_out"], g["Vu_in"]), 0.0, "kN")),
     check("Cross girders", "Bending steel", c["Ast"], c["nbar"] * area(inp.cross_girder_bar_mm), "mm²"),
 ]
 n_fail = sum(ch["Status"] == "Fail" for ch in checks)
@@ -130,14 +154,15 @@ checks.insert(3, check("Deck slab", "Crack control: bar size", inp.slab_bar_mm, 
 checks.insert(4, check("Deck slab", "Crack control: bar spacing", s["spacing"], _sm, "mm"))
 checks.insert(5, check("Deck slab", "Effective depth", log.get("d_{req}", "Deck slab"), s["d"], "mm"))
 n_fail = sum(ch["Status"] == "Fail" for ch in checks)
-notes = [w for w in log.warnings if not any(k in w for k in ("V_Rd,c", "crack control", "effective depth"))]
+notes = [w for w in log.warnings if not any(k in w for k in ("V_Rd,c", "crack control", "effective depth", "deflection",
+                                                              "0.8 f_yk", "root depth"))]
 
 # ------------------------------------------------------------------ header --
 st.title("RCC T-girder bridge design")
 pills = (f'<span class="pill pill-info">{inp.span:g} m span</span>'
          f'<span class="pill pill-info">{inp.n_girders} girders @ {inp.girder_spacing:g} m</span>'
          f'<span class="pill pill-info">M{inp.fck:.0f} / Fe {inp.fyk:.0f}</span>'
-         f'<span class="pill pill-info">IRC Class AA tracked</span>')
+         f'<span class="pill pill-info">{len(inp.vehicles) + inp.class_a} IRC vehicle types</span>')
 pills += ('<span class="pill pill-ok">All checks pass</span>' if n_fail == 0 else
           f'<span class="pill pill-bad">{n_fail} check{"s" if n_fail > 1 else ""} failing</span>')
 st.markdown(pills, unsafe_allow_html=True)
@@ -248,14 +273,14 @@ def checks_table(rows, show_element=True):
 
 
 # -------------------------------------------------------------------- tabs --
-names = ["Overview", "3D model", "Design document", "Deck slab", "Main girders", "Cross girders"]
+names = ["Overview", "Live load", "3D model", "Design document", "Deck slab", "Cantilever slab", "Main girders", "Cross girders"]
 names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
 
 with tabs["Overview"]:
     a, b = st.columns([3, 2])
     with a:
-        st.markdown("#### Cross-section, Class AA in the worst position")
+        st.markdown("#### Cross-section, Class AA tracked at the kerb (load-sharing check)")
         st.plotly_chart(cross_section_fig(), width="stretch", config={"displayModeBar": False})
     with b:
         st.markdown("#### How the vehicle load is shared")
@@ -269,8 +294,10 @@ with tabs["Overview"]:
     checks_table(checks)
     st.markdown("#### Reinforcement")
     st.table(pd.DataFrame([
-        ["Deck slab", f"{s['bar']:.0f} mm @ {s['spacing']:.0f} mm (short span); "
+        ["Deck slab", f"{s['bar']:.0f} mm @ {s['spacing']:.0f} mm (short span, bottom); "
                       f"10 mm @ {s['long_spacing']:.0f} mm (long span)"],
+        ["Top steel", (f"{s['bar']:.0f} mm @ {k_['spacing']:.0f} mm over the outer girders and cantilever; "
+                       f"@ {k_['spacing_int']:.0f} mm over the inner girders") if k_["ok_depth"] else "Cantilever root too thin"],
         ["Main girders", f"{g['nbar']} bars of {inp.girder_bar_mm:.0f} mm in {g['rows']} rows of "
                          f"{g['per_row']}; {inp.stirrup_bar_mm:.0f} mm {inp.stirrup_legs}-legged links "
                          f"@ {g['s_links']:.0f} mm"],
@@ -294,7 +321,7 @@ with tabs["3D model"]:
     fig3d = build_model(used, res, g["tracks"], vehicle=AA, layers=set(shown), x_range=xr)
     st.plotly_chart(fig3d, width="stretch", config={"displaylogo": False})
     st.caption("Rebar is drawn at its designed position and spacing. Hanger bars are nominal (detailing), "
-               "and hogging steel over the girders is not designed in v1, so it is not shown.")
+               "Top (hogging) steel over the girders is in the bar schedule and the design report.")
     st.markdown("#### Bar schedule")
     sched = pd.DataFrame(bar_schedule(used, res))
     st.dataframe(sched, hide_index=True, width="stretch")
@@ -325,8 +352,10 @@ with tabs["Design document"]:
                                mime=WORD, width="stretch")
             st.caption("Every step written out with an explanation, for learning or for a full check.")
         st.caption("The equations can be edited in Word. For a PDF, use File → Save As → PDF in Word.")
-    except ImportError:
-        st.info("To download the Word file, install the library: py -m pip install python-docx")
+    except ImportError as err:
+        st.info("The Word download needs the python-docx library, which is not installed where this app is running. "
+                "On your laptop, open Command Prompt in the bridge_tool folder and run:  py -m pip install -r requirements.txt  "
+                f"then restart the app. (Details: {err})")
     with st.expander("Abbreviations"):
         st.table(pd.DataFrame(ABBREVIATIONS, columns=["Short form", "Meaning"]).set_index("Short form"))
     pick = st.radio("Part", [f"{p.letter}. {p.title}" for p in doc["parts"]], horizontal=True)
@@ -367,6 +396,38 @@ with tabs["Deck slab"]:
     k[3].metric("Main steel", f"{s['bar']:.0f} @ {s['spacing']:.0f} mm")
     checks_table([ch for ch in checks if ch["Element"] == "Deck slab"], show_element=False)
     steps_table("Deck slab")
+
+with tabs["Live load"]:
+    st.markdown("#### Which vehicle governs each member")
+    st.caption("IRC 6:2017 vehicles and lane combinations (Table 6). Values include impact; girder values include "
+               "the Table 8 reduction where three lanes are loaded.")
+    def gov_table(rows, cols):
+        df = pd.DataFrame(rows, columns=cols)
+        st.dataframe(df, hide_index=True, width="stretch", column_config={c_: st.column_config.NumberColumn(format="%.1f") for c_ in cols[1:]})
+    a1, a2 = st.columns(2)
+    with a1:
+        st.markdown("**Deck slab** (per metre)")
+        gov_table([[c_["name"], c_["M"], next(x["V"] for x in s["scases"] if x["key"] == c_["key"])] for c_ in s["cases"]],
+                  ["Vehicle", "Moment (kN·m/m)", "Shear (kN/m)"])
+        st.markdown("**Cantilever slab** (per metre)")
+        gov_table([[c_["name"], c_["M"], c_["V"]] for c_ in k_["cases"]], ["Vehicle", "Moment (kN·m/m)", "Shear (kN/m)"])
+    with a2:
+        st.markdown("**Main girders**")
+        gov_table([[c_["combo"].name, c_["Mo"][0], c_["Mi"][0], c_["Vo"][0], c_["Vi"][0]] for c_ in g["cases"]],
+                  ["Combination", "M outer (kN·m)", "M inner (kN·m)", "V outer (kN)", "V inner (kN)"])
+        st.markdown("**Cross girders**")
+        gov_table([[c_["combo"].name, c_["M"], c_["V"]] for c_ in c["cases"]], ["Combination", "Moment (kN·m)", "Shear (kN)"])
+
+with tabs["Cantilever slab"]:
+    k = st.columns(4)
+    k[0].metric("Design moment (hogging)", f"{k_['Mu']:.1f} kN·m/m")
+    k[1].metric("Governing vehicle", k_["gov"] if k_["ML"] > 0 else "none reaches")
+    k[2].metric("Root thickness", f"{k_['t0'] * 1000:.0f} mm")
+    k[3].metric("Top steel", f"{s['bar']:.0f} @ {k_['spacing']:.0f} mm" if k_["ok_depth"] else "too thin")
+    checks_table([ch for ch in checks if ch["Element"] == "Cantilever slab"], show_element=False)
+    st.caption("Shear is shown for information: IRC 112:2020 B3.2 says a slab designed by the effective width method "
+               "need not be checked for shear.")
+    steps_table("Cantilever slab")
 
 with tabs["Main girders"]:
     k = st.columns(4)

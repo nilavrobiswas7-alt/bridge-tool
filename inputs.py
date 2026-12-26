@@ -12,10 +12,12 @@ class BridgeInput:
     carriageway: float = 7.5           # clear carriageway width (m)
     n_girders: int = 3                 # number of longitudinal girders
     girder_spacing: float = 2.5        # c/c spacing of girders (m)
-    girder_width: float = 0.30         # rib width b_w (m)
+    girder_width: float = 0.35         # rib width b_w (m); 350 mm carries 70R shear at the supports
     girder_depth: float | None = None  # overall depth D (m); None -> span/10 rule
-    slab_thickness: float = 0.20       # deck slab (m)
+    slab_thickness: float = 0.25       # deck slab (m); 250 mm suits Class AA / 70R wheel loads
     wearing_coat: float = 0.08         # wearing coat (m)
+    cantilever_root_thickness: float | None = 0.30   # slab at the outer girder face (m); tapers to the deck
+                                                     # slab thickness at the edge. None -> uniform
     kerb_width: float = 0.60
     kerb_depth: float = 0.30           # above deck slab (m)
     railing_load: float = 0.70         # parapet railing + posts (kN/m per side)
@@ -24,7 +26,9 @@ class BridgeInput:
     cross_girder_depth: float | None = None  # None -> same as main girder
 
     # --- Loading -----------------------------------------------------------
-    live_load: str = "IRC Class AA tracked"   # only option in v1
+    # Heavy vehicles checked (IRC 6:2017 Table 6, Note a): any of AA_T, AA_W, R70_T, R70_W
+    vehicles: tuple = ("AA_T", "AA_W", "R70_T", "R70_W")
+    class_a: bool = True               # also check Class A lanes (Table 6)
 
     # --- Materials ---------------------------------------------------------
     fck: float = 25.0                  # N/mm2
@@ -57,6 +61,8 @@ class BridgeInput:
         if self.girder_depth is None:
             # Thumb rule used in the textbook: 100 mm of depth per metre of span
             self.girder_depth = round(self.span * 0.10, 2)
+        if self.cantilever_root_thickness is None:
+            self.cantilever_root_thickness = self.slab_thickness
         if self.cross_girder_depth is None:
             self.cross_girder_depth = self.girder_depth
         if self.Ec_gpa is None:
@@ -95,20 +101,17 @@ def validate_scope(inp: BridgeInput) -> list[str]:
         problems.append(f"Span {inp.span} m is outside the v1 range 10-25 m "
                         "(RCC T-girders are economical in this range).")
     if inp.carriageway < 5.3:
-        problems.append("IRC 6:2017 Annex A (Fig. A-1, Note 4) allows Class AA only on carriageways of "
-                        "5.3 m and more.")
+        problems.append("IRC 6:2017 Annex A (Fig. A-1, Note 4) and Cl. 204.1 Note 4 allow Class AA and 70R only "
+                        "on carriageways of 5.3 m and more; single-lane bridges are not covered.")
     if inp.n_girders < 3:
         problems.append("Courbon's method needs at least 3 girders.")
     if inp.overhang - inp.kerb_width - inp.girder_width / 2 < 0:
         problems.append("Girders are placed beyond the kerb; check spacing.")
-    if inp.girder_spacing < 2.05:
-        problems.append("Girder spacing must be at least 2.05 m, the distance between the two Class AA "
-                        "tracks; closer girders are not handled yet.")
-    panel = inp.span / max(1, round(inp.span / inp.cross_girder_spacing))
-    if panel < 3.6 + 2 * inp.wearing_coat:
-        problems.append(f"Cross girder spacing works out to {panel:.2f} m. It must be at least "
-                        f"{3.6 + 2 * inp.wearing_coat:.2f} m so that one track (3.6 m long plus "
-                        "its spread) fits inside a slab panel.")
-    if inp.live_load != "IRC Class AA tracked":
-        problems.append("Only IRC Class AA tracked loading is implemented in v1.")
+    bad = [v for v in inp.vehicles if v not in ("AA_T", "AA_W", "R70_T", "R70_W")]
+    if bad:
+        problems.append(f"Unknown vehicle(s): {', '.join(bad)}.")
+    if not inp.vehicles and not inp.class_a:
+        problems.append("Choose at least one live load.")
+    if inp.carriageway >= 13.1:
+        problems.append("Carriageways of 13.1 m and more (four lanes) are outside the scope of this version.")
     return problems

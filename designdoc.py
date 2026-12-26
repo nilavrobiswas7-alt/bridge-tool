@@ -17,10 +17,12 @@ import re
 try:
     from . import irc
     from . import clauses as CL
+    from . import liveload as LL
     from .pigeaud import pigeaud
 except ImportError:
     import irc
     import clauses as CL
+    import liveload as LL
     from pigeaud import pigeaud
 
 AA = irc.CLASS_AA_TRACKED
@@ -43,6 +45,25 @@ ABBREVIATIONS = [
 
 # Meaning of every symbol (LaTeX -> plain words). Each symbol has one meaning.
 SYM = {
+    r"M_{BL,v}": "Short-span moment from one vehicle (with impact and continuity)", r"S_P": "Sum over the loads in the panel of P (m₁ + μ m₂), from plate theory",
+    r"V_{BL,v}": "Slab shear from one vehicle (with impact)", r"M_{0,v}": "Largest moment of one vehicle on the span, no impact",
+    r"M_{L,A,c}": "Outer girder moment from one load combination", r"M_{L,B,c}": "Inner girder moment from one load combination",
+    r"V_{L,A,c}": "Outer girder shear from one load combination", r"V_{L,B,c}": "Inner girder shear from one load combination",
+    r"w_v": "Overall width of the vehicle", r"M_{L,c}": "Cross girder or cantilever moment from vehicles, with impact",
+    r"V_{L,c}": "Cross girder or cantilever shear from vehicles, with impact", r"t_m": "Mean thickness of the cantilever slab",
+    r"y_f": "Depth of the flange counted in the flanged beam formula", r"x_{u,max}": "Largest allowed depth of the compression zone",
+    r"M_{qp,g}": "Girder dead load moment in service", r"\sigma_{s,g}": "Girder steel stress with the vehicles (rare combination)",
+    r"\sigma_{s,qp,g}": "Girder steel stress with no vehicle (quasi-permanent combination)", r"\alpha_e": "Modular ratio, E_s / E_c",
+    r"\delta_{LL}": "Live load deflection of the girder", r"E_c": "Modulus of elasticity of concrete", r"R_{A,AA}": "Courbon share of the outer girder, Class AA tracked at the kerb",
+    r"l_c": "Length of the cantilever slab from the girder face", r"l_{cw}": "Road part of the cantilever, girder face to kerb face",
+    r"o": "Overhang: outer girder centre to deck edge", r"t_0": "Cantilever slab thickness at the girder face", r"M_{D,c}": "Cantilever dead load moment at the girder face",
+    r"M_{D,c,wc}": "Part of the cantilever dead load moment from the surfacing", r"V_{D,c}": "Cantilever dead load shear at the girder face",
+    r"V_{D,c,wc}": "Part of the cantilever dead load shear from the surfacing", r"M_{L,c,v}": "Cantilever moment from one vehicle (with impact)",
+    r"M_{u,c}": "Cantilever design moment", r"V_{u,c}": "Cantilever design shear", r"d_c": "Effective depth of the cantilever at the girder face",
+    r"A_{st,c}": "Top steel needed for the cantilever", r"A_{st,top}": "Top steel needed over the inner girders", r"s_c": "Top bar spacing over the outer girder",
+    r"\delta_c": "Live load deflection at the cantilever tip", r"M_{lim}": "Largest moment without compression steel", r"g_{wc}": "Weight of the surfacing per square metre",
+    r"h_k": "Height of the kerb", r"b_k": "Width of the kerb", r"w_r": "Weight of the railing per metre", r"L_{imp}": "Span used for the impact factor",
+    r"I": "Impact factor", r"A_{s,max}": "Largest tension steel allowed",
     r"M_{BD,wc}": "Part of the short-span dead load moment caused by the surfacing", r"M_{LD,wc}": "Part of the long-span dead load moment caused by the surfacing",
     r"V_{BD,wc}": "Part of the dead load shear caused by the surfacing", r"g_{wc}": "Weight of the surfacing per square metre",
     r"g_{wc,g}": "Surfacing load carried by one girder", r"M_{D,wc}": "Part of the girder dead load moment caused by the surfacing",
@@ -132,6 +153,28 @@ SYM = {
     r"M_L": "Live load moment including impact", r"V_L": "Live load shear including impact",
     r"\eta_G": "Outer girder share from the grillage", r"\eta_r": "Courbon share divided by grillage share",
 }
+
+
+def pct(f):
+    return f"{f * 100:.0f}%" if abs(f * 100 - round(f * 100)) < 0.05 else f"{f * 100:.1f}%"
+
+
+def vehicle_summary(v):
+    if v.kind == "tracked":
+        return (f"{num(v.total)} kN on two tracks {num(v.lines[0][1])} m wide and {num(v.axles[0][2])} m long, "
+                f"{num(v.lines[1][0] - v.lines[0][0])} m c/c; at least {num(v.kerb)} m from the kerb")
+    loads = " + ".join(num(a[1]) for a in v.axles)
+    return f"axles {loads} kN ({num(v.total)} kN), {num(v.width)} m wide; at least {num(v.kerb)} m from the kerb"
+
+
+def vehicle_text(v, member, inp):
+    """One sentence on how the vehicle is placed, for the document."""
+    if member == "slab":
+        if v.kind == "tracked":
+            return f"One track of the {v.name} ({num(v.total / 2)} kN, {num(v.lines[0][1])} × {num(v.axles[0][2])} m) stands at the middle of the panel."
+        return (f"The {v.name} ({' + '.join(num(a[1]) for a in v.axles)} kN) is placed with each wheel in turn at the middle of the panel; "
+                "every wheel within the panel counts, with its load spread at 45° through the surfacing. The largest moment is kept.")
+    return f"{v.name}: {vehicle_summary(v)}."
 
 
 def num(v):
@@ -308,6 +351,7 @@ def build_document(inp, res):
     fck, fy, gc = inp.fck, inp.fyk, inp.gamma_concrete
     t, wc, L = inp.slab_thickness, inp.wearing_coat, inp.span
     W, W1, lt, aw, st = AA["total_load"], AA["total_load"] / 2, AA["track_length"], AA["track_width"], AA["track_cc"]
+    cant = res["cantilever"]
     B, Lp, bw = inp.girder_spacing, inp.cross_girder_spacing, inp.girder_width
     xs, ng = inp.girder_positions(), inp.n_girders
     DS, MG, CG = "Deck slab", "Main girders", "Cross girders"
@@ -329,38 +373,52 @@ def build_document(inp, res):
     g_ = b.step("Weight of the slab and surfacing", "The slab must first carry its own weight and the road surfacing on top.", "g",
                 r"t \gamma_c + t_{wc} \gamma_{wc}", rf"{num(t)} \times {num(gc)} + {num(wc)} \times {num(inp.gamma_wc)}",
                 t * gc + wc * inp.gamma_wc, "kN/m²", [("t", t, "m"), (r"\gamma_c", gc, "kN/m³"), ("t_{wc}", wc, "m"), (r"\gamma_{wc}", inp.gamma_wc, "kN/m³")], expect=(DS, "g"))
-    u = b.step("Spread of the track across the traffic", "The load spreads out at 45° through the surfacing before it reaches the slab.", "u",
-               r"a_t + 2 t_{wc}", rf"{num(aw)} + 2 \times {num(wc)}", aw + 2 * wc, "m", [("a_t", aw, "m"), ("t_{wc}", wc, "m")], CL.ref("effective_width"), expect=(DS, "u"))
-    v = b.step("Spread of the track along the traffic", "The same spreading, in the direction of travel.", "v", r"l_t + 2 t_{wc}",
-               rf"{num(lt)} + 2 \times {num(wc)}", lt + 2 * wc, "m", [("l_t", lt, "m"), ("t_{wc}", wc, "m")], CL.ref("effective_width"), expect=(DS, "v"))
-    b.head("Bending moments from the vehicle")
-    m1, m2 = pigeaud(B, Lp, u, v)
-    pw = [("u", u, "m"), ("v", v, "m"), ("B", B, "m"), ("L_p", Lp, "m")]
-    why = ("A panel held on four sides bends both ways. Pigeaud's coefficient says what fraction of the load becomes bending moment. "
-           "It depends only on the shape of the panel and of the loaded patch.")
-    ps = lambda a_, b_: rf"f\left(\frac{{{num(a_)}}}{{{num(B)}}}, \frac{{{num(b_)}}}{{{num(Lp)}}}, \frac{{{num(B)}}}{{{num(Lp)}}}\right)"
-    pf = r"f\left(\frac{u}{B}, \frac{v}{L_p}, \frac{B}{L_p}\right)"
-    pn = "Found by computer from plate theory (Navier series, load at the panel centre). By hand it is read from Pigeaud's curves."
-    b.step("Pigeaud coefficient, short span", why, "m_1", pf, ps(u, v), m1, "", pw, "Pigeaud's method", pn, (DS, "m_1"))
-    b.step("Pigeaud coefficient, long span", "The same, for bending along the bridge.", "m_2", pf, ps(u, v), m2, "", pw, "Pigeaud's method", pn, (DS, "m_2"))
-    Is = b.step("Impact factor for the slab", "A moving vehicle bounces, so it pushes harder than a parked one. For tracked vehicles and spans up to 5 m the code adds 25%, "
-                "falling to 10% at 9 m.", "I_s", "0.25" if B <= 5 else r"0.25 - (B - 5) \frac{0.15}{4}", "0.25" if B <= 5 else rf"0.25 - ({num(B)} - 5) \times 0.0375",
-                irc.impact_tracked(B), "", [("B", B, "m")], CL.ref("impact_aa") + "; member span, Cl. 208.5", expect=(DS, "I_s"))
-    mw = lambda p, q, P, Q: [("I_s", Is, "–"), ("c_f", 0.8, "–"), ("W_1", W1, "kN"), (p, P, "–"), (q, Q, "–"), (r"\mu", mu, "–")]
-    MBL = b.step("Vehicle moment, short span", "One 350 kN track stands at the middle of the panel. The factor 0.8 allows for the slab being continuous over the girders.", "M_{BL}",
-                 r"(1 + I_s) c_f W_1 (m_1 + \mu m_2)", rf"(1 + {num(Is)}) \times 0.8 \times {num(W1)} \times ({num(m1)} + {num(mu)} \times {num(m2)})",
-                 (1 + Is) * 0.8 * W1 * (m1 + mu * m2), "kN·m/m", mw("m_1", "m_2", m1, m2), CL.ref("poisson"), expect=(DS, "M_{BL}"))
-    MLL = b.step("Vehicle moment, long span", "The same track, for bending along the bridge.", "M_{LL}",
-                 r"(1 + I_s) c_f W_1 (m_2 + \mu m_1)", rf"(1 + {num(Is)}) \times 0.8 \times {num(W1)} \times ({num(m2)} + {num(mu)} \times {num(m1)})",
-                 (1 + Is) * 0.8 * W1 * (m2 + mu * m1), "kN·m/m", mw("m_1", "m_2", m1, m2), expect=(DS, "M_{LL}"))
+    b.head("Bending moments from the vehicles")
+    for cs_ in s["cases"]:
+        vv_ = cs_["vehicle"]
+        b.step(f"Vehicle moment, short span: {cs_['name']}", vehicle_text(vv_, "slab", inp) + f" Impact {pct(cs_['I'])}: {vv_.impact_text()}, for the slab span of {num(B)} m.",
+               "M_{BL,v}", r"(1 + I) c_f S_P", rf"(1 + {num(cs_['I'])}) \times 0.8 \times {num(cs_['Mx'])}", cs_["M"], "kN·m/m",
+               [("I", cs_["I"], "–"), ("c_f", 0.8, "–"), ("S_P", cs_["Mx"], "kN·m/m")], "Pigeaud's method; " + vv_.ref,
+               expect=(DS, f"M_{{BL}}[{cs_['key']}]"))
+    gv_ = s["gov"]["vehicle"]
+    if gv_.kind == "tracked":
+        aw_, lt_, W1_ = gv_.lines[0][1], gv_.axles[0][2], gv_.total / 2
+        b.head(f"How the governing value is found ({gv_.name})")
+        u = b.step("Spread of the track across the traffic", "The load spreads out at 45° through the surfacing before it reaches the slab.", "u",
+                   r"a_t + 2 t_{wc}", rf"{num(aw_)} + 2 \times {num(wc)}", aw_ + 2 * wc, "m", [("a_t", aw_, "m"), ("t_{wc}", wc, "m")], CL.ref("effective_width"), expect=(DS, "u"))
+        v = b.step("Spread of the track along the traffic", "The same spreading, in the direction of travel.", "v", r"l_t + 2 t_{wc}",
+                   rf"{num(lt_)} + 2 \times {num(wc)}", lt_ + 2 * wc, "m", [("l_t", lt_, "m"), ("t_{wc}", wc, "m")], CL.ref("effective_width"), expect=(DS, "v"))
+        m1, m2 = pigeaud(B, Lp, u, min(v, Lp))
+        pw = [("u", u, "m"), ("v", v, "m"), ("B", B, "m"), ("L_p", Lp, "m")]
+        why = ("A panel held on four sides bends both ways. Pigeaud's coefficient says what fraction of the load becomes bending moment. "
+               "It depends only on the shape of the panel and of the loaded patch.")
+        ps = lambda a_, b_: rf"f\left(\frac{{{num(a_)}}}{{{num(B)}}}, \frac{{{num(min(b_, Lp))}}}{{{num(Lp)}}}, \frac{{{num(B)}}}{{{num(Lp)}}}\right)"
+        pf = r"f\left(\frac{u}{B}, \frac{v}{L_p}, \frac{B}{L_p}\right)"
+        pn = "Found by computer from plate theory (Navier series, load at the panel centre). By hand it is read from Pigeaud's curves."
+        b.step("Pigeaud coefficient, short span", why, "m_1", pf, ps(u, v), m1, "", pw, "Pigeaud's method", pn, (DS, "m_1"))
+        b.step("Pigeaud coefficient, long span", "The same, for bending along the bridge.", "m_2", pf, ps(u, v), m2, "", pw, "Pigeaud's method", pn, (DS, "m_2"))
+        Is = s["gov"]["I"]
+        wl = W1_ * (min(v, Lp) / v)
+        mw = lambda p, q, P, Q: [("I_s", Is, "–"), ("c_f", 0.8, "–"), ("W_1", wl, "kN"), (p, P, "–"), (q, Q, "–"), (r"\mu", mu, "–")]
+        MBL = b.step("Vehicle moment, short span", f"One {num(W1_)} kN track stands at the middle of the panel. The factor 0.8 allows for the slab being continuous over the girders."
+                     + (" The track is longer than the panel, so only the part on the panel counts." if v > Lp else ""), "M_{BL}",
+                     r"(1 + I_s) c_f W_1 (m_1 + \mu m_2)", rf"(1 + {num(Is)}) \times 0.8 \times {num(wl)} \times ({num(m1)} + {num(mu)} \times {num(m2)})",
+                     (1 + Is) * 0.8 * wl * (m1 + mu * m2), "kN·m/m", mw("m_1", "m_2", m1, m2), CL.ref("poisson"), expect=(DS, "M_{BL}"))
+    else:
+        MBL = b.step("Governing vehicle moment, short span", "The largest of the vehicle moments above.", "M_{BL}", r"\max(M_{BL,v})",
+                     rf"\max({', '.join(num(c_['M']) for c_ in s['cases'])})", max(c_["M"] for c_ in s["cases"]), "kN·m/m", [],
+                     note=f"Governed by {s['gov']['name']}.", expect=(DS, "M_{BL}"))
+    MLL = b.step("Vehicle moment, long span", "The same load arrangements, for bending along the bridge; the largest is kept.", "M_{LL}",
+                 r"\max\left[(1 + I) c_f \sum P_k (m_{2k} + \mu m_{1k})\right]", rf"\max({', '.join(num(c_['ML']) for c_ in s['cases'])})",
+                 max(c_["ML"] for c_ in s["cases"]), "kN·m/m", [], expect=(DS, "M_{LL}"))
     b.head("Bending moments from dead load")
     Wd = b.step("Dead load on one panel", "The weight per square metre times the panel area.", "W_d", r"g B L_p", rf"{num(g_)} \times {num(B)} \times {num(Lp)}", g_ * B * Lp, "kN",
                 [("g", g_, "kN/m²"), ("B", B, "m"), ("L_p", Lp, "m")])
     d1, d2 = pigeaud(B, Lp, B, Lp)
     b.step("Pigeaud coefficient, short span, dead load", "Dead load covers the whole panel, so the loaded patch is the panel itself.", "m_{1d}",
-           r"f\left(1, 1, \frac{B}{L_p}\right)", rf"f\left(1, 1, \frac{{{num(B)}}}{{{num(Lp)}}}\right)", d1, "", pw[2:], "Pigeaud's method", expect=(DS, "m_{1d}"))
+           r"f\left(1, 1, \frac{B}{L_p}\right)", rf"f\left(1, 1, \frac{{{num(B)}}}{{{num(Lp)}}}\right)", d1, "", [("B", B, "m"), ("L_p", Lp, "m")], "Pigeaud's method", expect=(DS, "m_{1d}"))
     b.step("Pigeaud coefficient, long span, dead load", "The same, for bending along the bridge.", "m_{2d}",
-           r"f\left(1, 1, \frac{B}{L_p}\right)", rf"f\left(1, 1, \frac{{{num(B)}}}{{{num(Lp)}}}\right)", d2, "", pw[2:], "Pigeaud's method", expect=(DS, "m_{2d}"))
+           r"f\left(1, 1, \frac{B}{L_p}\right)", rf"f\left(1, 1, \frac{{{num(B)}}}{{{num(Lp)}}}\right)", d2, "", [("B", B, "m"), ("L_p", Lp, "m")], "Pigeaud's method", expect=(DS, "m_{2d}"))
     dw = [("c_f", 0.8, "–"), ("W_d", Wd, "kN"), ("m_{1d}", d1, "–"), ("m_{2d}", d2, "–"), (r"\mu", mu, "–")]
     MBD = b.step("Dead load moment, short span", "The same formula as for the vehicle, but with no impact because dead load does not move.", "M_{BD}",
                  r"c_f W_d (m_{1d} + \mu m_{2d})", rf"0.8 \times {num(Wd)} \times ({num(d1)} + {num(mu)} \times {num(d2)})", 0.8 * Wd * (d1 + mu * d2), "kN·m/m", dw, expect=(DS, "M_{BD}"))
@@ -405,18 +463,33 @@ def build_document(inp, res):
            [("A_b", bar_area(10), "mm²"), ("A_{st,L}", ALr, "mm²/m")], note="" if AL >= aminL else f"The minimum steel for this depth, {num(aminL)} mm²/m, governs.", expect=s["long_spacing"])
     b.head("Shear in the slab")
     l0 = b.step("Clear span of the slab", "The slab spans between the faces of the girders.", "l_0", r"B - b_w", rf"{num(B)} - {num(bw)}", B - bw, "m", [("B", B, "m"), ("b_w", bw, "m")])
-    a = b.step("Position of the track for the largest shear", "Shear is largest with the track close to a girder. The track stands so that its spread load just touches the girder face.", "a",
-               r"\frac{a_t + 2 (t_{wc} + t)}{2}", rf"\frac{{{num(aw)} + 2 \times ({num(wc)} + {num(t)})}}{{2}}", (aw + 2 * (wc + t)) / 2, "m", [("a_t", aw, "m"), ("t_{wc}", wc, "m"), ("t", t, "m")])
     rl = b.step("Panel shape ratio", "Used to look up the next coefficient.", "r_l", r"\frac{L_p - b_{cg}}{l_0}", rf"\frac{{{num(Lp)} - {num(inp.cross_girder_width)}}}{{{num(l0)}}}",
                 (Lp - inp.cross_girder_width) / l0, "", [("L_p", Lp, "m"), ("b_{cg}", inp.cross_girder_width, "m"), ("l_0", l0, "m")])
     al = b.step("Effective width coefficient", "Read from the code table for a slab continuous over its supports.", r"\alpha", r"\text{table value at } r_l", rf"\text{{table value at }} {num(rl)}",
                 irc.alpha_continuous(rl), "", [("r_l", rl, "–")], CL.ref("effective_width"), expect=(DS, r"\alpha"))
-    be = b.step("Width of slab that carries the track", "The slab beside the track helps too, so the load is shared over more than the track length.", "b_e",
-                r"\alpha a \left(1 - \frac{a}{l_0}\right) + b_1", rf"{num(al)} \times {num(a)} \times \left(1 - \frac{{{num(a)}}}{{{num(l0)}}}\right) + {num(v)}",
-                al * a * (1 - a / l0) + v, "m", [(r"\alpha", al, "–"), ("a", a, "m"), ("l_0", l0, "m"), ("b_1", v, "m")], CL.ref("effective_width"), expect=(DS, "b_{eff}"))
-    VBL = b.step("Vehicle shear", "The track load per metre of slab, times the part that goes to the nearer girder.", "V_{BL}",
-                 r"(1 + I_s) \frac{W_1}{b_e} \times \frac{l_0 - a}{l_0}", rf"(1 + {num(Is)}) \times \frac{{{num(W1)}}}{{{num(be)}}} \times \frac{{{num(l0)} - {num(a)}}}{{{num(l0)}}}",
-                 (1 + Is) * W1 / be * (l0 - a) / l0, "kN/m", [("I_s", Is, "–"), ("W_1", W1, "kN"), ("b_e", be, "m"), ("l_0", l0, "m"), ("a", a, "m")], expect=(DS, "V_{BL}"))
+    for cs_ in s["scases"]:
+        vv_ = cs_["vehicle"]
+        b.step(f"Vehicle shear: {vv_.name}", "A wheel or track line stands with its spread load just touching the girder face. Each load in the span counts over its own "
+               "effective width b_e = α a (1 − a/l₀) + b₁, and loads whose widths overlap along the traffic share one width. "
+               f"Impact {pct(cs_['I'])}.", "V_{BL,v}", r"(1 + I) \sum \frac{P}{b_e} \frac{l_0 - a}{l_0}", rf"(1 + {num(cs_['I'])}) \times {num(cs_['V'] / (1 + cs_['I']))}",
+               cs_["V"], "kN/m", [("I", cs_["I"], "–")], CL.ref("effective_width"), expect=(DS, f"V_{{BL}}[{cs_['key']}]"))
+    sv_ = s["sgov"]["vehicle"]
+    if sv_.kind == "tracked":
+        aw_, lt_, W1_, Is_ = sv_.lines[0][1], sv_.axles[0][2], sv_.total / 2, s["sgov"]["I"]
+        b.head(f"How the governing shear is found ({sv_.name})")
+        a = b.step("Position of the track for the largest shear", "Shear is largest with the track close to a girder. The track stands so that its spread load just touches the girder face.", "a",
+                   r"\frac{a_t + 2 (t_{wc} + t)}{2}", rf"\frac{{{num(aw_)} + 2 \times ({num(wc)} + {num(t)})}}{{2}}", (aw_ + 2 * (wc + t)) / 2, "m", [("a_t", aw_, "m"), ("t_{wc}", wc, "m"), ("t", t, "m")], expect=s["sgov"]["info"][0])
+        v1 = lt_ + 2 * wc
+        be = b.step("Width of slab that carries the track", "The slab beside the track helps too, so the load is shared over more than the track length.", "b_e",
+                    r"\alpha a \left(1 - \frac{a}{l_0}\right) + b_1", rf"{num(al)} \times {num(a)} \times \left(1 - \frac{{{num(a)}}}{{{num(l0)}}}\right) + {num(v1)}",
+                    al * a * (1 - a / l0) + v1, "m", [(r"\alpha", al, "–"), ("a", a, "m"), ("l_0", l0, "m"), ("b_1", v1, "m")], CL.ref("effective_width"), expect=(DS, "b_{eff}"))
+        VBL = b.step("Vehicle shear", "The track load per metre of slab, times the part that goes to the nearer girder.", "V_{BL}",
+                     r"(1 + I_s) \frac{W_1}{b_e} \times \frac{l_0 - a}{l_0}", rf"(1 + {num(Is_)}) \times \frac{{{num(W1_)}}}{{{num(be)}}} \times \frac{{{num(l0)} - {num(a)}}}{{{num(l0)}}}",
+                     (1 + Is_) * W1_ / be * (l0 - a) / l0, "kN/m", [("I_s", Is_, "–"), ("W_1", W1_, "kN"), ("b_e", be, "m"), ("l_0", l0, "m"), ("a", a, "m")], expect=(DS, "V_{BL}"))
+    else:
+        VBL = b.step("Governing vehicle shear", "The largest of the vehicle shears above.", "V_{BL}", r"\max(V_{BL,v})",
+                     rf"\max({', '.join(num(c_['V']) for c_ in s['scases'])})", max(c_["V"] for c_ in s["scases"]), "kN/m", [],
+                     note=f"Governed by {sv_.name}.", expect=(DS, "V_{BL}"))
     VBD = b.step("Dead load shear", "Half of the dead load goes to each girder.", "V_{BD}", r"\frac{g l_0}{2}", rf"\frac{{{num(g_)} \times {num(l0)}}}{{2}}", g_ * l0 / 2, "kN/m",
                  [("g", g_, "kN/m²"), ("l_0", l0, "m")], expect=(DS, "V_{BD}"))
     VBDw = b.step("Part of the dead load shear from the surfacing", "Kept apart for its own safety factor.", "V_{BD,wc}", r"V_{BD} \frac{g_{wc}}{g}",
@@ -449,54 +522,154 @@ def build_document(inp, res):
     b.check("Are the bars small enough to keep cracks within 0.3 mm?", r"\phi", ph, r"\phi_{max}", dmax, "mm", "The bar size is within the limit (IRC 112:2020 Table 12.2).", "The bars are too large for this stress. Use smaller bars closer together.")
     b.check("Are the bars close enough to keep cracks within 0.3 mm?", "s", s["spacing"], "s_{limit}", smax, "mm", "The spacing is within the limit (IRC 112:2020 Table 12.3).", "The bars are too far apart for this stress. Reduce the spacing.")
 
+    # ====================================================== cantilever ====
+    CS = "Cantilever slab"
+    k_ = cant
+    t0 = inp.cantilever_root_thickness
+    b.part("B", "Cantilever slab and top steel", "The slab overhangs beyond the outer girder and carries the kerb, railing and any wheel that comes near the kerb. "
+           "It bends the other way (hogging), so its steel is at the top. The top steel over the inner girders is also set here.")
+    b.head("Geometry and dead load")
+    lc = b.step("Cantilever length", "From the face of the outer girder to the edge of the deck.", "l_c", r"o - \frac{b_w}{2}", rf"{num(inp.overhang)} - \frac{{{num(bw)}}}{{2}}",
+                inp.overhang - bw / 2, "m", [("o", inp.overhang, "m"), ("b_w", bw, "m")], expect=(CS, "l_c"))
+    lcw = b.step("Road part of the cantilever", "The part a wheel can stand on: up to the kerb face.", "l_{cw}", r"l_c - b_k", rf"{num(lc)} - {num(inp.kerb_width)}",
+                 lc - inp.kerb_width, "m", [("l_c", lc, "m"), ("b_k", inp.kerb_width, "m")], expect=(CS, "l_{cw}"))
+    Ms_ = gc * (t0 * lc ** 2 / 2 + (t - t0) * lc ** 2 / 3)
+    Mk_ = inp.kerb_depth * inp.kerb_width * gc * (lc - inp.kerb_width / 2)
+    Mr_ = inp.railing_load * (lc - inp.kerb_width / 2)
+    Mw_ = wc * inp.gamma_wc * lcw ** 2 / 2
+    MDk = b.step("Dead load moment at the girder face", f"Slab tapering from {num(t0 * 1000)} mm at the girder to {num(t * 1000)} mm at the edge, kerb, railing and surfacing, each times its distance from the girder face.",
+                 "M_{D,c}", r"\gamma_c l_c^2 \left(\frac{t_0}{2} + \frac{t - t_0}{3}\right) + h_k b_k \gamma_c \left(l_c - \frac{b_k}{2}\right) + w_r \left(l_c - \frac{b_k}{2}\right) + g_{wc} \frac{l_{cw}^2}{2}",
+                 rf"{num(Ms_)} + {num(Mk_)} + {num(Mr_)} + {num(Mw_)}", Ms_ + Mk_ + Mr_ + Mw_, "kN·m/m",
+                 [(r"\gamma_c", gc, "kN/m³"), ("l_c", lc, "m"), ("t_0", t0, "m"), ("t", t, "m"), ("h_k", inp.kerb_depth, "m"), ("b_k", inp.kerb_width, "m"), ("w_r", inp.railing_load, "kN/m"), ("g_{wc}", gwc, "kN/m²"), ("l_{cw}", lcw, "m")],
+                 CL.ref("unit_weights"), expect=(CS, "M_{D,c}"))
+    VDk = b.step("Dead load shear at the girder face", "The same loads, added up.", "V_{D,c}", r"\gamma_c l_c \frac{t_0 + t}{2} + h_k b_k \gamma_c + w_r + g_{wc} l_{cw}",
+                 rf"{num(gc * lc * (t0 + t) / 2)} + {num(inp.kerb_depth * inp.kerb_width * gc)} + {num(inp.railing_load)} + {num(gwc * lcw)}",
+                 gc * lc * (t0 + t) / 2 + inp.kerb_depth * inp.kerb_width * gc + inp.railing_load + gwc * lcw, "kN/m", [], expect=(CS, "V_{D,c}"))
+    b.head("Vehicles near the kerb")
+    for cs_ in k_["cases"]:
+        v_ = LL.local_vehicle(cs_["key"])
+        if cs_["a"] is None:
+            why_ = f"The vehicle must keep {num(v_.kerb)} m from the kerb, so with this overhang no wheel or track reaches the cantilever."
+        else:
+            why_ = (f"The outer wheel or track stands {num(v_.kerb)} m from the kerb, with its load centre {num(cs_['a'])} m from the girder face. "
+                    "The slab that carries it is b_e = 1.2 a + b₁ wide; loads whose widths overlap share one width. Impact " + pct(cs_["I"]) + ".")
+        b.step(f"Vehicle moment: {v_.name}", why_, "M_{L,c,v}", r"(1 + I) \frac{P a}{b_e}", rf"(1 + {num(cs_['I'])}) \times {num(cs_['M'] / (1 + cs_['I']))}", cs_["M"], "kN·m/m",
+               [("I", cs_["I"], "–")], CL.ref("cantilever_width"), expect=(CS, f"M_{{L,c}}[{cs_['key']}]"))
+    MLk = b.step("Governing vehicle moment", "The largest of the vehicle moments above.", "M_{L,c}", r"\max(M_{L,c,v})", rf"\max({', '.join(num(c_['M']) for c_ in k_['cases'])})",
+                 k_["ML"], "kN·m/m", [], expect=(CS, "M_{L,c}"))
+    VLk = b.step("Governing vehicle shear", "From the same placements: load per metre width.", "V_{L,c}", r"\max\left[(1 + I) \frac{P}{b_e}\right]",
+                 rf"\max({', '.join(num(c_['V']) for c_ in k_['cases'])})", k_["VL"], "kN/m", [], expect=(CS, "V_{L,c}"))
+    b.head("Design and steel")
+    Muk = ulsw("Design moment (hogging)", "Safety factors from the code: 1.35 on the structure, a larger one on the surfacing, and 1.5 on the vehicle.", "M_{u,c}",
+               "M_{D,c}", MDk, "M_{D,c,wc}", Mw_, "M_{L,c}", MLk, "kN·m/m", (CS, "M_{u,c}"))
+    Vuk = ulsw("Design shear", "The same safety factors.", "V_{u,c}", "V_{D,c}", VDk, "V_{D,c,wc}", gwc * lcw, "V_{L,c}", VLk, "kN/m", (CS, "V_{u,c}"))
+    dk = b.step("Effective depth at the root", "The top bars sit below the top cover.", "d_c", r"t_0 - c - \frac{\phi}{2}", rf"{num(t0 * 1000)} - {num(inp.slab_cover_mm)} - \frac{{{num(ph)}}}{{2}}",
+                t0 * 1000 - inp.slab_cover_mm - ph / 2, "mm", [("t_0", t0 * 1000, "mm"), ("c", inp.slab_cover_mm, "mm"), (r"\phi", ph, "mm")], expect=(CS, "d_c"))
+    if k_["ok_depth"]:
+        Ak = _steel(b, "cantilever", "A_{st,c}", "M_{u,c}", Muk, "b", 1000, "d_c", dk, fck, fy, (CS, "A_{st,c}"), "/m")
+        Akr = _min_steel(b, "b", 1000, "d_c", dk, fck, fy, Ak, (CS, "A_{st,c}"), "/m")
+    else:
+        b.check("Is the root deep enough?", "M_{u,c}", Muk, r"M_{lim}", 0.138 * fck * 1000 * dk * dk / 1e6, "kN·m/m", "", "No. Increase the cantilever root thickness or shorten the overhang.", ok=False)
+        Akr = float("nan")
+    Ati = b.step("Top steel over the inner girders", "The slab is continuous over the girders. With Pigeaud's 0.8 factor the moment over a girder is taken equal to the span moment, "
+                 "so the same steel is placed at the top.", "A_{st,top}", "A_{st}", num(s["Ast"]), s["Ast"], "mm²/m", [], "Pigeaud's method (continuity)", expect=(CS, "A_{st,top}"))
+    b.step("Top bar spacing over the outer girder", "Enough for the larger of the cantilever and the continuity steel, rounded down to 10 mm, not more than 250 mm.", "s_c",
+           r"\frac{1000 A_b}{\max(A_{st,c}, A_{st,top})} \le 250", rf"\frac{{1000 \times {num(bar_area(ph))}}}{{{num(max(Akr, Ati) if Akr == Akr else Ati)}}}",
+           k_["spacing"], "mm", [("A_b", bar_area(ph), "mm²")], note=f"Provide {num(ph)} mm bars at {num(k_['spacing'])} mm at the top over the outer girder, "
+           f"and at {num(k_['spacing_int'])} mm over the inner girders.", expect=k_["spacing"])
+    if k_["ok_depth"]:
+        b.check("Is there enough top steel at the outer girder?", "A_{st}", max(Akr, Ati), "A_{s}", k_["As_prov"], "mm²/m", "Yes.", "No.")
+    b.step("Shear strength of the cantilever (for information)", "The code says a slab designed by the effective width method need not be checked for shear (IRC 112:2020 B3.2), "
+           "so this is shown for information only.", "V_{Rd,c}", r"0.12 k (80 \rho_1 f_{ck})^{0.33} b d", r"\text{as for the deck slab}", k_["VRdc"], "kN/m", [], CL.ref("vrdc"),
+           f"Design shear V_u = {num(Vuk)} kN/m.", expect=(CS, "V_{Rd,c,c}"))
+    b.step("Live load deflection at the tip", "Frequent combination (0.75 of the live load), 0.7 of the uncracked stiffness.", r"\delta_c",
+           r"0.75 \frac{P a^{2} (3 l_c - a)}{6 E_c I_{eff}}", rf"E_c = {num(inp.Ec_gpa)} \text{{ GPa}}", k_["deflection"], "mm", [("E_c", inp.Ec_gpa, "GPa")],
+           CL.ref("deflection"), expect=(CS, r"\delta_c"))
+    b.check("Is the tip deflection within l_c/300?", r"\delta_c", k_["deflection"], "l_c/300", k_["deflection_limit"], "mm", "Yes.", "No. Thicken the cantilever.")
+
     # ========================================================= girders ====
-    b.part("B", "Main girders", "The main girders are the long T-shaped beams that carry the deck from one support to the other. First we find how much of the vehicle each girder "
+    b.part("C", "Main girders", "The main girders are the long T-shaped beams that carry the deck from one support to the other. First we find how much of the vehicle each girder "
            "carries, then its moment and shear, and then its steel. All girders are given the steel of the worst case.")
-    b.head("How the vehicle is shared between the girders")
-    e = b.step("Eccentricity of the vehicle", "The outer girder is loaded most when the vehicle is as close to the kerb as the code allows.", "e",
-               r"\frac{B_c}{2} - g_k - \frac{a_t}{2} - \frac{s_t}{2}", rf"\frac{{{num(inp.carriageway)}}}{{2}} - {num(AA['clearance_kerb'])} - \frac{{{num(aw)}}}{{2}} - \frac{{{num(st)}}}{{2}}",
-               inp.carriageway / 2 - AA["clearance_kerb"] - aw / 2 - st / 2, "m", [("B_c", inp.carriageway, "m"), ("g_k", AA["clearance_kerb"], "m"), ("a_t", aw, "m"), ("s_t", st, "m")], CL.ref("kerb_clearance"), expect=(MG, "e"))
+    b.head("Vehicles and how they are shared between the girders")
     Sx = b.step("Sum of squared girder distances", "Needed in Courbon's formula.", "S_x", r"\sum x_i^{2}", " + ".join(rf"{num(abs(x))}^{{2}}" for x in xs), sum(x * x for x in xs), "m²",
                 [("x_i", ", ".join(num(x) for x in xs), "m")])
     xA, xB = abs(xs[0]), abs(xs[1])
-    cw = "Courbon's method treats the deck as a stiff board on springs. A load off centre pushes the near side down more."
-    RA = b.step("Share of the outer girder", cw, "R_A", r"\frac{1}{n_g} + \frac{e x_A}{S_x}", rf"\frac{{1}}{{{ng}}} + \frac{{{num(e)} \times {num(xA)}}}{{{num(Sx)}}}", 1 / ng + e * xA / Sx, "",
-                [("n_g", ng, "–"), ("e", e, "m"), ("x_A", xA, "m"), ("S_x", Sx, "m²")], "Courbon's method", expect=(MG, "R_A"))
-    RB = b.step("Share of the inner girder", "The same formula for the next girder.", "R_B", r"\frac{1}{n_g} + \frac{e x_B}{S_x}", rf"\frac{{1}}{{{ng}}} + \frac{{{num(e)} \times {num(xB)}}}{{{num(Sx)}}}",
-                1 / ng + e * xB / Sx, "", [("n_g", ng, "–"), ("e", e, "m"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method", expect=(MG, "R_B"))
     rt = L / inp.carriageway
     b.check("Is Courbon's method suitable here?", r"2", 2.0, r"L / B_c", rt, "", "The span-to-width ratio is between 2 and 4, so the method applies.",
-            "The span-to-width ratio is outside 2 to 4. Rely on the grillage result in Part D instead.", ok=2 <= rt <= 4)
-    b.head("Bending moment from the vehicle")
-    Ig = b.step("Impact factor for the girders", "For tracked vehicles the code adds 10% for spans of 9 m and more.", "I_g", "0.10", "0.10", irc.impact_tracked(L), "", [("L", L, "m")], CL.ref("impact_aa"), expect=(MG, "I_g"))
-    M0 = b.step("Moment from the whole vehicle", "The moment is largest with the vehicle at mid-span. The load is spread over the 3.6 m track length, which lowers it slightly.", "M_0",
-                r"W \left(\frac{L}{4} - \frac{l_t}{8}\right)", rf"{num(W)} \times \left(\frac{{{num(L)}}}{{4}} - \frac{{{num(lt)}}}{{8}}\right)", W * (L / 4 - lt / 8), "kN·m",
-                [("W", W, "kN"), ("L", L, "m"), ("l_t", lt, "m")], expect=(MG, "M_{LL,0}"))
-    MA = b.step("Vehicle moment, outer girder", "The whole moment, increased for impact, times the girder's share.", "M_{L,A}", r"M_0 (1 + I_g) R_A", rf"{num(M0)} \times (1 + {num(Ig)}) \times {num(RA)}",
-                M0 * (1 + Ig) * RA, "kN·m", [("M_0", M0, "kN·m"), ("I_g", Ig, "–"), ("R_A", RA, "–")], expect=(MG, "M_{L,A}"))
-    MB = b.step("Vehicle moment, inner girder", "The same for the inner girder.", "M_{L,B}", r"M_0 (1 + I_g) R_B", rf"{num(M0)} \times (1 + {num(Ig)}) \times {num(RB)}",
-                M0 * (1 + Ig) * RB, "kN·m", [("M_0", M0, "kN·m"), ("I_g", Ig, "–"), ("R_B", RB, "–")], expect=(MG, "M_{L,B}"))
-    b.head("Shear force from the vehicle")
-    PB = b.step("Track load on the inner girder", "For shear the vehicle stands at the support, where Courbon's method does not hold. One track is placed right over the inner girder. "
-                "The second is shared between the two girders beside it, like a plank on two supports.", "P_B", r"W_1 \left(1 + \frac{B - s_t}{B}\right)",
-                rf"{num(W1)} \times \left(1 + \frac{{{num(B)} - {num(st)}}}{{{num(B)}}}\right)", W1 * (1 + (B - st) / B), "kN", [("W_1", W1, "kN"), ("B", B, "m"), ("s_t", st, "m")], "Lever rule")
-    PA = b.step("Track load on the outer girder", "The rest of the second track.", "P_A", r"W_1 \frac{s_t}{B}", rf"{num(W1)} \times \frac{{{num(st)}}}{{{num(B)}}}", W1 * st / B, "kN",
-                [("W_1", W1, "kN"), ("s_t", st, "m"), ("B", B, "m")], "Lever rule")
-    lf2 = r"\frac{L - l_t / 2}{L}"
-    ls = rf"\frac{{{num(L)} - {num(lt)} / 2}}{{{num(L)}}}"
-    VLB = b.step("Vehicle shear, inner girder", "The centre of the vehicle is half a track length from the support, so almost all the load goes to that support.", "V_{L,B}", rf"(1 + I_g) P_B {lf2}",
-                 rf"(1 + {num(Ig)}) \times {num(PB)} \times {ls}", (1 + Ig) * PB * (L - lt / 2) / L, "kN", [("I_g", Ig, "–"), ("P_B", PB, "kN"), ("L", L, "m"), ("l_t", lt, "m")], expect=(MG, "V_{L,B}"))
-    VLA = b.step("Vehicle shear, outer girder", "The same for the outer girder.", "V_{L,A}", rf"(1 + I_g) P_A {lf2}", rf"(1 + {num(Ig)}) \times {num(PA)} \times {ls}", (1 + Ig) * PA * (L - lt / 2) / L, "kN",
-                 [("I_g", Ig, "–"), ("P_A", PA, "kN"), ("L", L, "m"), ("l_t", lt, "m")], expect=(MG, "V_{L,A}"))
+            "The span-to-width ratio is outside 2 to 4. Rely on the grillage result in Part E instead.", ok=2 <= rt <= 4)
+    vd = g["vdata"]
+    for k_ in sorted(vd, key=lambda k: list(LL.VEHICLES).index(k)):
+        v_ = LL.VEHICLES[k_]
+        b.step(f"Largest moment of one {v_.name} on the span", vehicle_text(v_, "girder", inp) + f" Position: {vd[k_]['where']}.", "M_{0,v}",
+               r"\max_x M(x)", r"\text{found by moving the vehicle across the span}", vd[k_]["M0"], "kN·m", [("L", L, "m")], v_.ref)
+    b.head("Bending moment from the vehicles")
+    for cs_ in g["cases"]:
+        c_ = cs_["combo"]
+        red = f" The code allows {pct(1 - c_.reduction)} less for {c_.lanes} lanes loaded together (Table 8)." if c_.reduction < 1 else ""
+        b.step(f"Vehicle moment, outer girder: {c_.name}", "Each vehicle's largest moment, increased for impact, times its Courbon share of the outer girder. "
+               "The vehicles stand as close to the outer kerb as the code allows." + red, "M_{L,A,c}",
+               r"\sum (1 + I) M_0 \left(\frac{1}{n_g} + \frac{e x_A}{S_x}\right)", r"\text{see the note}",
+               cs_["Mo"][0], "kN·m", [("n_g", ng, "–"), ("x_A", xA, "m"), ("S_x", Sx, "m²")], "Courbon's method; " + CL.ref("ll_combos"),
+               "; ".join(f"{LL.VEHICLES[k].name}: M₀ = {num(vd[k]['M0'])} kN·m, I = {num(vd[k]['I'])}" for k in dict.fromkeys(c_.vehicles)) + ".",
+               expect=(MG, f"M_{{L,A}}[{c_.name}]"))
+        b.step(f"Vehicle moment, inner girder: {c_.name}", "The same for the most loaded inner girder.", "M_{L,B,c}", r"\sum (1 + I) M_0 \left(\frac{1}{n_g} + \frac{e x_B}{S_x}\right)",
+               r"\text{as above}", cs_["Mi"][0], "kN·m", [], expect=(MG, f"M_{{L,B}}[{c_.name}]"))
+    gc_ = g["gov_M"]
+    if len(gc_["combo"].vehicles) == 1:
+        gv_ = LL.VEHICLES[gc_["combo"].vehicles[0]]
+        b.head(f"How the governing moment is found ({gv_.name})")
+        e = b.step("Eccentricity of the vehicle", "The outer girder is loaded most when the vehicle is as close to the kerb as the code allows.", "e",
+                   r"\frac{B_c}{2} - g_k - \frac{w_v}{2}", rf"\frac{{{num(inp.carriageway)}}}{{2}} - {num(gv_.kerb)} - \frac{{{num(gv_.width)}}}{{2}}",
+                   log.get("e", MG), "m", [("B_c", inp.carriageway, "m"), ("g_k", gv_.kerb, "m"), ("w_v", gv_.width, "m")], gv_.ref, expect=(MG, "e"))
+        cw = "Courbon's method treats the deck as a stiff board on springs. A load off centre pushes the near side down more."
+        RA = b.step("Share of the outer girder", cw, "R_A", r"\frac{1}{n_g} + \frac{e x_A}{S_x}", rf"\frac{{1}}{{{ng}}} + \frac{{{num(e)} \times {num(xA)}}}{{{num(Sx)}}}", 1 / ng + e * xA / Sx, "",
+                    [("n_g", ng, "–"), ("e", e, "m"), ("x_A", xA, "m"), ("S_x", Sx, "m²")], "Courbon's method", expect=(MG, "R_A"))
+        RB = b.step("Share of the inner girder", "The same formula for the next girder.", "R_B", r"\frac{1}{n_g} + \frac{e x_B}{S_x}", rf"\frac{{1}}{{{ng}}} + \frac{{{num(e)} \times {num(xB)}}}{{{num(Sx)}}}",
+                    1 / ng + e * xB / Sx, "", [("n_g", ng, "–"), ("e", e, "m"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method", expect=(MG, "R_B"))
+        Ig = b.step("Impact factor for the girders", gv_.impact_text() + ".", "I_g", rf"f(L = {num(L)})", rf"f({num(L)})", vd[gv_.key]["I"], "", [("L", L, "m")],
+                    CL.ref("impact_aa"), expect=(MG, "I_g"))
+        if gv_.kind == "tracked":
+            M0 = b.step("Moment from the whole vehicle", f"The moment is largest with the vehicle at mid-span. The load is spread over the {num(gv_.axles[0][2])} m track length, which lowers it slightly.", "M_0",
+                        r"W \left(\frac{L}{4} - \frac{l_t}{8}\right)", rf"{num(gv_.total)} \times \left(\frac{{{num(L)}}}{{4}} - \frac{{{num(gv_.axles[0][2])}}}{{8}}\right)", vd[gv_.key]["M0"], "kN·m",
+                        [("W", gv_.total, "kN"), ("L", L, "m"), ("l_t", gv_.axles[0][2], "m")], expect=(MG, "M_{LL,0}"))
+        else:
+            M0 = b.step("Moment from the whole vehicle", f"Found by moving the axles across the span; largest with the {vd[gv_.key]['where']}.", "M_0",
+                        r"\max_x M(x)", r"\text{moving load}", vd[gv_.key]["M0"], "kN·m", [], expect=(MG, "M_{LL,0}"))
+        MA = b.step("Vehicle moment, outer girder", "The whole moment, increased for impact, times the girder's share.", "M_{L,A}", r"M_0 (1 + I_g) R_A", rf"{num(M0)} \times (1 + {num(Ig)}) \times {num(RA)}",
+                    M0 * (1 + Ig) * RA, "kN·m", [("M_0", M0, "kN·m"), ("I_g", Ig, "–"), ("R_A", RA, "–")], expect=(MG, "M_{L,A}"))
+    else:
+        RA = g["fac_out"]
+        MA = b.step("Governing vehicle moment, outer girder", "The largest of the combinations above.", "M_{L,A}", r"\max(M_{L,A,c})",
+                    rf"\max({', '.join(num(c_['Mo'][0]) for c_ in g['cases'])})", gc_["Mo"][0], "kN·m", [], CL.ref("ll_combos"),
+                    f"Governed by {gc_['combo'].name}.", expect=(MG, "M_{L,A}"))
+    MB = b.step("Governing vehicle moment, inner girder", "The largest inner girder moment of all combinations.", "M_{L,B}", r"\max(M_{L,B,c})",
+                rf"\max({', '.join(num(c_['Mi'][0]) for c_ in g['cases'])})", max(c_["Mi"][0] for c_ in g["cases"]), "kN·m", [], expect=(MG, "M_{L,B}"))
+    b.head("Shear force from the vehicles")
+    for cs_ in g["cases"]:
+        c_ = cs_["combo"]
+        b.step(f"Vehicle shear, outer girder: {c_.name}", "For shear the vehicles stand at the support, where Courbon's method does not hold. Each wheel or track line is shared "
+               "between the two girders beside it, like a plank on two supports (lever rule). The vehicles are moved across the deck in 50 mm steps and the worst position is kept.",
+               "V_{L,A,c}", r"\sum (1 + I) R_{sup} \eta_{lever}", r"\text{see the note}",
+               cs_["Vo"][0], "kN", [], "Lever rule",
+               "; ".join(f"{LL.VEHICLES[k].name}: support reaction of the whole vehicle R_sup = {num(vd[k]['Vs'])} kN" for k in dict.fromkeys(c_.vehicles)) + ".",
+               expect=(MG, f"V_{{L,A}}[{c_.name}]"))
+        b.step(f"Vehicle shear, inner girder: {c_.name}", "The same for the most loaded inner girder.", "V_{L,B,c}", r"\sum (1 + I) R_{sup} \eta_{lever}", r"\text{as above}",
+               cs_["Vi"][0], "kN", [], "Lever rule", expect=(MG, f"V_{{L,B}}[{c_.name}]"))
+    VLB = b.step("Governing vehicle shear, inner girder", "The largest of the combinations above.", "V_{L,B}", r"\max(V_{L,B,c})",
+                 rf"\max({', '.join(num(c_['Vi'][0]) for c_ in g['cases'])})", max(c_["Vi"][0] for c_ in g["cases"]), "kN", [], expect=(MG, "V_{L,B}"))
+    VLA = b.step("Governing vehicle shear, outer girder", "The largest of the combinations above.", "V_{L,A}", r"\max(V_{L,A,c})",
+                 rf"\max({', '.join(num(c_['Vo'][0]) for c_ in g['cases'])})", max(c_["Vo"][0] for c_ in g["cases"]), "kN", [], expect=(MG, "V_{L,A}"))
     b.head("Dead load on a girder")
     cs0 = inp.overhang - inp.kerb_width - bw / 2
     cs = b.step("Clear slab beyond the outer girder", "The strip of slab between the outer girder face and the kerb.", "c_s", r"\frac{B_c + 2 b_k - (n_g - 1) B}{2} - b_k - \frac{b_w}{2}",
                 rf"\frac{{{num(inp.carriageway)} + 2 \times {num(inp.kerb_width)} - {ng - 1} \times {num(B)}}}{{2}} - {num(inp.kerb_width)} - \frac{{{num(bw)}}}{{2}}", cs0, "m",
                 [("B_c", inp.carriageway, "m"), ("b_k", inp.kerb_width, "m"), ("n_g", ng, "–"), ("B", B, "m"), ("b_w", bw, "m")])
-    gsd = b.step("Load on each side strip", "Railing, surfacing, slab and kerb outside the outer girder.", "g_{side}", r"w_r + c_s (t_{wc} \gamma_{wc} + t \gamma_c) + (h_k + t) b_k \gamma_c",
-                 rf"{num(inp.railing_load)} + {num(cs)} \times ({num(wc)} \times {num(inp.gamma_wc)} + {num(t)} \times {num(gc)}) + ({num(inp.kerb_depth)} + {num(t)}) \times {num(inp.kerb_width)} \times {num(gc)}",
-                 inp.railing_load + cs * g_ + (inp.kerb_depth + t) * inp.kerb_width * gc, "kN/m",
-                 [("w_r", inp.railing_load, "kN/m"), ("c_s", cs, "m"), ("t_{wc}", wc, "m"), (r"\gamma_{wc}", inp.gamma_wc, "kN/m³"), ("t", t, "m"), (r"\gamma_c", gc, "kN/m³"), ("h_k", inp.kerb_depth, "m"), ("b_k", inp.kerb_width, "m")], expect=(MG, "g_{side}"))
+    tm = (t + inp.cantilever_root_thickness) / 2
+    gsd = b.step("Load on each side strip", "Railing, surfacing, slab and kerb outside the outer girder. The cantilever slab tapers, so its mean thickness is used.", "g_{side}",
+                 r"w_r + c_s (t_{wc} \gamma_{wc} + t_m \gamma_c) + (h_k + t) b_k \gamma_c",
+                 rf"{num(inp.railing_load)} + {num(cs)} \times ({num(wc)} \times {num(inp.gamma_wc)} + {num(tm)} \times {num(gc)}) + ({num(inp.kerb_depth)} + {num(t)}) \times {num(inp.kerb_width)} \times {num(gc)}",
+                 inp.railing_load + cs * (wc * inp.gamma_wc + tm * gc) + (inp.kerb_depth + t) * inp.kerb_width * gc, "kN/m",
+                 [("w_r", inp.railing_load, "kN/m"), ("c_s", cs, "m"), ("t_{wc}", wc, "m"), (r"\gamma_{wc}", inp.gamma_wc, "kN/m³"), ("t_m", tm, "m"), ("t", t, "m"), (r"\gamma_c", gc, "kN/m³"), ("h_k", inp.kerb_depth, "m"), ("b_k", inp.kerb_width, "m")], expect=(MG, "g_{side}"))
     bm = b.step("Deck width between the side strips", "The rest of the deck.", "b_m", r"(n_g - 1) B + b_w", rf"{ng - 1} \times {num(B)} + {num(bw)}", (ng - 1) * B + bw, "m", [("n_g", ng, "–"), ("B", B, "m"), ("b_w", bw, "m")])
     gd = b.step("Deck load on one girder", "The whole deck weight is shared equally by the girders.", "g_d", r"\frac{2 g_{side} + g b_m}{n_g}", rf"\frac{{2 \times {num(gsd)} + {num(g_)} \times {num(bm)}}}{{{ng}}}",
                 (2 * gsd + g_ * bm) / ng, "kN/m", [("g_{side}", gsd, "kN/m"), ("g", g_, "kN/m²"), ("b_m", bm, "m"), ("n_g", ng, "–")], expect=(MG, "g_d"))
@@ -540,12 +713,31 @@ def build_document(inp, res):
     bf = b.step("Effective flange width", "The slab on each side acts as the top of the T-beam. The code limits how far out it can be counted.", "b_f", r"b_w + b_{f1} + b_{f2}",
                 rf"{num(bw * 1000)} + {num(f1)} + {num(f2)}", bw * 1000 + f1 + f2, "mm", [("b_w", bw * 1000, "mm"), ("b_{f1}", f1, "mm"), ("b_{f2}", f2, "mm")], CL.ref("flange"),
                 f"Each side counts the least of 0.2 bᵢ + 0.1 L, 0.2 L and bᵢ, where bᵢ is the slab width available on that side: {num(bi)} mm and {num(bo if outer else bi)} mm.", (MG, "b_{eff}"))
-    xu = b.step("Depth of the compression zone", "This tells us whether the compression stays inside the slab. If it does, the T-beam can be designed like a simple rectangular beam.", "x_u",
-                rf"\frac{{d - \sqrt{{d^{{2}} - \frac{{4.667 {msym}}}{{f_{{ck}} b_f}}}}}}{{0.84}}", rf"\frac{{{num(dg)} - \sqrt{{{num(dg)}^{{2}} - \frac{{4.667 \times {num(Mg)} \times 10^{{6}}}}{{{num(fck)} \times {num(bf)}}}}}}}{{0.84}}",
-                (dg - math.sqrt(dg * dg - 4 * .42 / .36 * Mg * 1e6 / (fck * bf))) / .84, "mm", [("d", dg, "mm"), (msym, Mg, "kN·m"), ("f_{ck}", fck, "N/mm²"), ("b_f", bf, "mm")],
-                "Mu = 0.36 fck bf xu (d − 0.42 xu), solved for xu", expect=(MG, "x_u"))
-    b.check("Is the compression zone inside the slab?", "x_u", xu, "t", t * 1000, "mm", "Yes, so the rectangular beam formula is valid.", "No. The flanged beam formula is needed, which version 1 does not have.")
-    A = _steel(b, "governing girder", "A_{st}", msym, Mg, "b_f", bf, "d", dg, fck, fy, (MG, "A_{st}"), "")
+    Df_ = t * 1000
+    if not g["flanged"]:
+        xu = b.step("Depth of the compression zone", "This tells us whether the compression stays inside the slab. If it does, the T-beam can be designed like a simple rectangular beam.", "x_u",
+                    rf"\frac{{d - \sqrt{{d^{{2}} - \frac{{4.667 {msym}}}{{f_{{ck}} b_f}}}}}}{{0.84}}", rf"\frac{{{num(dg)} - \sqrt{{{num(dg)}^{{2}} - \frac{{4.667 \times {num(Mg)} \times 10^{{6}}}}{{{num(fck)} \times {num(bf)}}}}}}}{{0.84}}",
+                    (dg - math.sqrt(dg * dg - 4 * .42 / .36 * Mg * 1e6 / (fck * bf))) / .84, "mm", [("d", dg, "mm"), (msym, Mg, "kN·m"), ("f_{ck}", fck, "N/mm²"), ("b_f", bf, "mm")],
+                    "Mu = 0.36 fck bf xu (d − 0.42 xu), solved for xu", expect=(MG, "x_u"))
+        b.check("Is the compression zone inside the slab?", "x_u", xu, "t", Df_, "mm", "Yes, so the rectangular beam formula is valid.", "No.")
+        A = _steel(b, "governing girder", "A_{st}", msym, Mg, "b_f", bf, "d", dg, fck, fy, (MG, "A_{st}"), "")
+    else:
+        xu = g["xu"]
+        yf = Df_ if Df_ / dg <= 0.2 else min(0.15 * xu + 0.65 * Df_, Df_)
+        b.check("Is the compression zone inside the slab?", "x_u", Df_ + 1, "t", Df_, "mm", "", "No: the compression reaches into the rib, so the flanged beam formula is used.", ok=True)
+        b.parts[-1].items[-1].update(text="No: the moment is too large for the slab alone, so the compression reaches into the rib. The flanged beam formula is used.", info=True)
+        b.step("Depth of the compression zone (in the rib)", "The slab parts of the flange carry 0.45 fck over a depth y_f; the rib carries the usual stress block. "
+               "The depth is found so that the two together resist the design moment.", "x_u",
+               rf"{msym} = 0.36 f_{{ck}} b_w x_u (d - 0.42 x_u) + 0.45 f_{{ck}} (b_f - b_w) y_f \left(d - \frac{{y_f}}{{2}}\right)",
+               rf"\text{{solved for }} x_u, y_f = {num(yf)} \text{{ mm}}", xu, "mm",
+               [(msym, Mg, "kN·m"), ("f_{ck}", fck, "N/mm²"), ("b_w", bw * 1000, "mm"), ("b_f", bf, "mm"), ("y_f", yf, "mm"), ("d", dg, "mm")], CL.ref("flanged"), expect=(MG, "x_u"))
+        xm = irc.xu_max_ratio(fy) * dg
+        b.check("Is the compression zone within the limit?", "x_u", xu, "x_{u,max}", xm, "mm", "Yes, so the steel yields before the concrete crushes.", "No: the girder is over-reinforced.")
+        A = b.step("Steel needed for bending, governing girder", "The pull in the steel must balance the push in the flange and the rib.", "A_{st}",
+                   r"\frac{0.36 f_{ck} b_w x_u + 0.45 f_{ck} (b_f - b_w) y_f}{0.87 f_y}",
+                   rf"\frac{{0.36 \times {num(fck)} \times {num(bw * 1000)} \times {num(xu)} + 0.45 \times {num(fck)} \times ({num(bf)} - {num(bw * 1000)}) \times {num(yf)}}}{{0.87 \times {num(fy)}}}",
+                   (0.36 * fck * bw * 1000 * xu + 0.45 * fck * (bf - bw * 1000) * yf) / (0.87 * fy), "mm²",
+                   [("f_{ck}", fck, "N/mm²"), ("b_w", bw * 1000, "mm"), ("x_u", xu, "mm"), ("b_f", bf, "mm"), ("y_f", yf, "mm"), ("f_y", fy, "N/mm²")], CL.ref("flanged"))
     Areq = _min_steel(b, "b_w", bw * 1000, "d", dg, fck, fy, A, (MG, "A_{st}"), "")
     pg = inp.girder_bar_mm
     abg = b.step("Area of one bar", "Used to count the bars.", "A_b", r"\frac{\pi \phi^{2}}{4}", rf"\frac{{\pi \times {num(pg)}^{{2}}}}{{4}}", bar_area(pg), "mm²", [(r"\phi", pg, "mm")])
@@ -559,6 +751,29 @@ def build_document(inp, res):
                 inp.girder_clear_cover_mm + inp.stirrup_bar_mm + pg / 2 + (g["rows"] - 1) * (pg + hg) / 2, "mm",
                 [("c", inp.girder_clear_cover_mm, "mm"), (r"\phi_v", inp.stirrup_bar_mm, "mm"), (r"\phi", pg, "mm"), ("n_r", g["rows"], "–"), ("h_g", hg, "mm")], expect=(MG, "c_{eff}"))
     b.check("Was the assumed distance safe?", "c_a", ca, "c_e", inp.girder_eff_cover_mm, "mm", "Yes. The real depth is at least what we assumed.", "No. The effective depth must be reduced.")
+    b.check("Is the steel within the code maximum?", "A_{s}", Asg, "A_{s,max}", g["As_max"], "mm²", f"Yes ({CL.ref('as_max')}).", "No. Use a deeper or wider girder.")
+    b.head("Girder in service: stress, cracks, fatigue and deflection")
+    ae_ = inp.Es_gpa / inp.Ec_gpa
+    Mg_l = MA if outer else MB
+    Mqp = b.step("Dead load moment in service", "No safety factors in service; the surfacing keeps the code's factor of " + num(gss) + ".", "M_{qp,g}",
+                 rf"M_D + ({num(gss)} - 1) M_{{D,wc}}", rf"{num(MD)} + ({num(gss)} - 1) \times {num(MDw)}", MD + (gss - 1) * MDw, "kN·m",
+                 [("M_D", MD, "kN·m"), ("M_{D,wc}", MDw, "kN·m")], CL.ref("sls"))
+    xe_ = b.step("Neutral axis of the cracked section", "In service the concrete below the neutral axis is cracked; the steel, counted α_e times, balances the concrete above.", "x_e",
+                 r"\text{from } \sum A y = 0 \text{ for the T-section}", rf"\alpha_e = {num(ae_)}", log.get("x_e", MG), "mm", [(r"\alpha_e", ae_, "–")], "", expect=(MG, "x_e"))
+    sr = b.step("Steel stress with the vehicles", "The rare combination: dead load plus vehicles, no safety factors.", r"\sigma_{s,g}",
+                r"\alpha_e \frac{(M_{qp,g} + M_L)(d - x_e)}{I_{cr}}", rf"\alpha_e \frac{{({num(Mqp)} + {num(Mg_l)}) (d - x_e)}}{{I_{{cr}}}}", g["sigma_rare"], "N/mm²",
+                [("M_{qp,g}", Mqp, "kN·m"), ("M_L", Mg_l, "kN·m")], CL.ref("sls_use"), expect=(MG, r"\sigma_{s,g}"))
+    b.check("Is the steel stress acceptable?", r"\sigma_{s,g}", sr, "0.8 f_y", 0.8 * fy, "N/mm²", f"Yes ({CL.ref('steel_stress')}).", "No. Add steel or deepen the girder.")
+    sq = b.step("Steel stress under the long-lasting load", "Crack width is checked with no vehicle (quasi-permanent combination).", r"\sigma_{s,qp,g}",
+                r"\alpha_e \frac{M_{qp,g} (d - x_e)}{I_{cr}}", r"\text{as above}", g["sigma_qp"], "N/mm²", [("M_{qp,g}", Mqp, "kN·m")], CL.ref("sls_use"), expect=(MG, r"\sigma_{s,qp,g}"))
+    b.check("Are the bars small enough to keep cracks within 0.3 mm?", r"\phi", pg, r"\phi_{max}", g["phi_max"], "mm", "Yes (IRC 112:2020 Table 12.2).", "No. Use smaller bars.")
+    b.check("Are the bars close enough to keep cracks within 0.3 mm?", "s", g["pitch"], "s_{limit}", g["s_crack"], "mm", "Yes (IRC 112:2020 Table 12.3).", "No. Put the bars closer together.")
+    b.check("Is a fatigue check needed?", r"\sigma_{s,g}", sr, "300", 300.0, "N/mm²", f"No: the stress is below 300 MPa ({CL.ref('fatigue')}).",
+            "Yes: the stress is 300 MPa or more, so a fatigue verification is needed. This tool does not do it.", ok=sr < 300)
+    dl = b.step("Live load deflection of the outer girder", "Vehicles at their worst position, frequent combination (0.75 of the live load), with 0.7 of the uncracked stiffness as the code allows.",
+                r"\delta_{LL}", r"0.75 \sum (1+I) P_k \frac{a_k(3L^2 - 4a_k^2)}{48 E_c I_{eff}} R_A", rf"I_{{eff}} = {num(log.get('I_{eff}', MG))} \text{{ m}}^4, E_c = {num(inp.Ec_gpa)} \text{{ GPa}}",
+                g["deflection"], "mm", [("E_c", inp.Ec_gpa, "GPa")], CL.ref("frequent") + "; " + CL.ref("deflection"), expect=(MG, r"\delta_{LL}"))
+    b.check("Is the deflection within span/800?", r"\delta_{LL}", dl, "L/800", g["deflection_limit"], "mm", "Yes.", "No. Deepen the girder.")
     b.head("Shear in the girder")
     VRg = _shear_vrdc(b, "b_w", bw * 1000, dg, Asg, fck, (MG, "V_{Rd,c}"), "")
     b.check("Can the concrete carry the shear alone?", vsym, Vg, "V_{Rd,c}", VRg, "kN", "Yes. Only minimum links would be needed, but the links below are still sized for the full shear.",
@@ -569,8 +784,8 @@ def build_document(inp, res):
                  *([(MG, r"\cot\theta"), (MG, "s_{req}"), (MG, "s_v")] if g["s_links"] == g["s_links"] else [None] * 3))
 
     # =================================================== cross girders ====
-    b.part("C", "Cross girders", "Cross girders are the short beams that tie the main girders together, so that they share the load. An intermediate cross girder is designed here, "
-           "with the vehicle placed evenly about the second girder.")
+    b.part("D", "Cross girders", "Cross girders are the short beams that tie the main girders together, so that they share the load. An intermediate cross girder is designed here, "
+           "with each vehicle placed where it gives the largest moment or shear.")
     b.head("Dead load")
     gsl = b.step("Slab load on a cross girder", "A triangle of slab on each side rests on the cross girder. The two triangles are spread evenly along it.", "g_{sl}", r"\frac{2 \times \frac{1}{2} B \times \frac{B}{2} g}{B} = \frac{g B}{2}",
                  rf"\frac{{{num(g_)} \times {num(B)}}}{{2}}", g_ * B / 2, "kN/m", [("g", g_, "kN/m²"), ("B", B, "m")], expect=(CG, "g_{sl}"))
@@ -583,28 +798,37 @@ def build_document(inp, res):
     fw = b.step("Share of the dead load that is surfacing", "Needed because the surfacing has its own safety factor.", "f_{wc}", r"\frac{g_{wc} B / 2}{w_{cg}}",
                 rf"\frac{{{num(gwc)} \times {num(B)} / 2}}{{{num(wcg)}}}", gwc * B / 2 / wcg, "", [("g_{wc}", gwc, "kN/m²"), ("B", B, "m"), ("w_{cg}", wcg, "kN/m")], expect=(CG, "f_{wc}"))
     b.head("Vehicle load")
-    Lci = Lcg if inp.cross_girder_impact_own_span else L
-    Ic = b.step("Impact factor for the cross girder", "The code takes the span of the member itself: here " +
-                ("the length of the cross girder." if inp.cross_girder_impact_own_span else "the bridge span, as the textbook does."),
-                "I_c", r"f(L_{imp})", rf"f({num(Lci)})", irc.impact_tracked(Lci), "", [("L_{imp}", Lci, "m")],
-                CL.ref("impact_aa") + "; " + CL.ref("impact_span"), expect=(CG, "I_c"))
-    P = b.step("Load from one track", "The track is centred over the cross girder. The ends of the track rest partly on the next cross girders.", "P", r"W_1 \left(1 - \frac{l_t}{4 L_p}\right)", rf"{num(W1)} \times \left(1 - \frac{{{num(lt)}}}{{4 \times {num(Lp)}}}\right)",
-               W1 * (1 - lt / (4 * Lp)), "kN", [("W_1", W1, "kN"), ("l_t", lt, "m"), ("L_p", Lp, "m")], expect=(CG, "P"))
-    R1 = b.step("Reaction of the outer girder", "Courbon's formula again, with the vehicle centred on the second girder.", "R_1", r"2 P \left(\frac{1}{n_g} + \frac{x_B x_A}{S_x}\right)",
-                rf"2 \times {num(P)} \times \left(\frac{{1}}{{{ng}}} + \frac{{{num(xB)} \times {num(xA)}}}{{{num(Sx)}}}\right)", 2 * P * (1 / ng + xB * xA / Sx), "kN", [("P", P, "kN"), ("n_g", ng, "–"), ("x_A", xA, "m"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method")
-    R2 = b.step("Reaction of the second girder", "The same formula for the second girder.", "R_2", r"2 P \left(\frac{1}{n_g} + \frac{x_B^{2}}{S_x}\right)", rf"2 \times {num(P)} \times \left(\frac{{1}}{{{ng}}} + \frac{{{num(xB)}^{{2}}}}{{{num(Sx)}}}\right)",
-                2 * P * (1 / ng + xB * xB / Sx), "kN", [("P", P, "kN"), ("n_g", ng, "–"), ("x_B", xB, "m"), ("S_x", Sx, "m²")], "Courbon's method")
-    z1 = b.step("Position of the first track", "Measured from the outer girder.", "z_1", r"B - \frac{s_t}{2}", rf"{num(B)} - \frac{{{num(st)}}}{{2}}", B - st / 2, "m", [("B", B, "m"), ("s_t", st, "m")])
-    z2 = b.step("Position of the second track", "Measured from the outer girder.", "z_2", r"B + \frac{s_t}{2}", rf"{num(B)} + \frac{{{num(st)}}}{{2}}", B + st / 2, "m", [("B", B, "m"), ("s_t", st, "m")])
-    M1 = b.step("Moment under the first track", "Reaction times distance.", "M_1", r"R_1 z_1", rf"{num(R1)} \times {num(z1)}", R1 * z1, "kN·m", [("R_1", R1, "kN"), ("z_1", z1, "m")])
-    M2 = b.step("Moment under the second track", "Both reactions push up and the first track pushes down.", "M_2", r"R_1 z_2 + R_2 (z_2 - B) - P s_t", rf"{num(R1)} \times {num(z2)} + {num(R2)} \times ({num(z2)} - {num(B)}) - {num(P)} \times {num(st)}",
-                R1 * z2 + R2 * (z2 - B) - P * st, "kN·m", [("R_1", R1, "kN"), ("z_2", z2, "m"), ("R_2", R2, "kN"), ("B", B, "m"), ("P", P, "kN"), ("s_t", st, "m")])
-    ML = b.step("Vehicle moment including impact", "The larger moment, increased for impact.", "M_L", r"\max(M_1, M_2) (1 + I_c)", rf"\max({num(M1)}, {num(M2)}) \times (1 + {num(Ic)})", max(M1, M2) * (1 + Ic), "kN·m",
-                [("M_1", M1, "kN·m"), ("M_2", M2, "kN·m"), ("I_c", Ic, "–")], expect=(CG, "M_L"))
-    VL = b.step("Vehicle shear including impact", "The larger girder reaction, increased for impact.", "V_L", r"\max(R_1, R_2) (1 + I_c)", rf"\max({num(R1)}, {num(R2)}) \times (1 + {num(Ic)})", max(R1, R2) * (1 + Ic), "kN",
-                [("R_1", R1, "kN"), ("R_2", R2, "kN"), ("I_c", Ic, "–")], expect=(CG, "V_L"))
-    MDc = b.step("Dead load moment at the first track", "Reaction times distance, less the load in between.", "M_D", r"R_D z_1 - \frac{w_{cg} z_1^{2}}{2}", rf"{num(RD)} \times {num(z1)} - \frac{{{num(wcg)} \times {num(z1)}^{{2}}}}{{2}}",
-                 RD * z1 - wcg * z1 ** 2 / 2, "kN·m", [("R_D", RD, "kN"), ("z_1", z1, "m"), ("w_{cg}", wcg, "kN/m")], expect=(CG, "M_D"))
+    Lci = c["L_imp"]
+    b.step("Span used for the impact factor", "The code takes the span of the member itself: here " +
+           ("the length of the cross girder." if inp.cross_girder_impact_own_span else "the bridge span, as the textbook does."),
+           "L_{imp}", "L_{cg}" if inp.cross_girder_impact_own_span else "L", num(Lci), Lci, "m", [], CL.ref("impact_span"), expect=(CG, "L_{imp}"))
+    for cs_ in c["cases"]:
+        c_ = cs_["combo"]
+        b.step(f"Vehicle moment: {c_.name}", "The axles are placed over the cross girder to give it the most load (the panels on each side are taken as simply supported). "
+               "The cross girder is stiff, so the main girders under it share the load by Courbon's formula. The vehicles are moved across in 50 mm steps.",
+               "M_{L,c}", r"\max_z \left[\sum_{x_i<z} R_i (z - x_i) - \sum_{y_k<z} Q_k (z - y_k)\right]",
+               r"\text{see the note}",
+               cs_["M"], "kN·m", [], "Courbon's method", "Q is the load of one wheel or track line on the cross girder, including impact: " +
+               "; ".join(f"{LL.local_vehicle(k).name} Q = {num(q / 2)} kN" for k, q in cs_["q"].items()) + ".", expect=(CG, f"M_L[{c_.name}]"))
+        b.step(f"Vehicle shear: {c_.name}", "The largest shear beside a girder, from the same placements.", "V_{L,c}", r"\max |V|", r"\text{as above}",
+               cs_["V"], "kN", [], expect=(CG, f"V_L[{c_.name}]"))
+    gcc = c["gov"]
+    if c["P"] is not None:
+        gv_ = LL.VEHICLES[gcc["combo"].vehicles[0]]
+        W1_, lt_ = gv_.total / 2, gv_.axles[0][2]
+        P = b.step("Load from one track (governing vehicle)", "The track is centred over the cross girder. The ends of the track rest partly on the next cross girders.", "P",
+                   r"W_1 \left(1 - \frac{l_t}{4 L_p}\right)", rf"{num(W1_)} \times \left(1 - \frac{{{num(lt_)}}}{{4 \times {num(Lp)}}}\right)",
+                   W1_ * (1 - lt_ / (4 * Lp)), "kN", [("W_1", W1_, "kN"), ("l_t", lt_, "m"), ("L_p", Lp, "m")], expect=(CG, "P"))
+    ML = b.step("Governing vehicle moment", "The largest of the combinations above.", "M_L", r"\max(M_{L,c})",
+                rf"\max({', '.join(num(c_['M']) for c_ in c['cases'])})", gcc["M"], "kN·m", [], note=f"Governed by {gcc['combo'].name}.", expect=(CG, "M_L"))
+    VL = b.step("Governing vehicle shear", "The largest of the combinations above.", "V_L", r"\max(V_{L,c})",
+                rf"\max({', '.join(num(c_['V']) for c_ in c['cases'])})", c["gov_V"]["V"], "kN", [], expect=(CG, "V_L"))
+    z1 = c["z"] - xs[0]
+    left = [x for x in xs if x < c["z"]]
+    MDc = b.step("Dead load moment at the same point", f"At z = {num(z1)} m from the outer girder, where the vehicle moment is largest.", "M_D",
+                 r"\sum_{x_i < z} R_D (z - x_i) - \frac{w_{cg} z^{2}}{2}",
+                 " + ".join(rf"{num(RD)} \times {num(c['z'] - x)}" for x in left) + rf" - \frac{{{num(wcg)} \times {num(z1)}^{{2}}}}{{2}}",
+                 sum(RD * (c["z"] - x) for x in left) - wcg * z1 ** 2 / 2, "kN·m", [("R_D", RD, "kN"), ("w_{cg}", wcg, "kN/m")], expect=(CG, "M_D"))
     b.head("Design moment, shear and steel")
     Muc = ulsw("Design moment", why_u, "M_u", "M_D", MDc, r"f_{wc} M_D", fw * MDc, "M_L", ML, "kN·m", (CG, "M_u"))
     Vuc = ulsw("Design shear", why_u, "V_u", "R_D", RD, r"f_{wc} R_D", fw * RD, "V_L", VL, "kN", (CG, "V_u"))
@@ -626,16 +850,20 @@ def build_document(inp, res):
     b.used["b_w"] = "Width of the rib of a girder or cross girder"
 
     # ======================================================== grillage ====
-    b.part("D", "Independent check of the load sharing", "Courbon's method is a simple hand rule. To check it, the program also models the deck as a grid of connected beams (a grillage) and solves it. "
+    b.part("E", "Independent check of the load sharing", "Courbon's method is a simple hand rule. To check it, the program also models the deck as a grid of connected beams (a grillage) and solves it. "
            "This is done by computer, so only the result is shown.")
     etaG = b.step("Outer girder share from the grillage", "The same vehicle in the same position, at mid-span.", r"\eta_G", r"\text{grillage analysis}", r"\text{grillage analysis}", gr["share"][0], "", [], expect=("Grillage check", r"\eta_{A,grill}"))
-    er = b.step("Courbon compared with the grillage", "Above 1 means the hand method gives the outer girder more load than the grillage, so the design is on the safe side.", r"\eta_r", r"\frac{R_A}{\eta_G}",
-                rf"\frac{{{num(RA)}}}{{{num(etaG)}}}", RA / etaG, "", [("R_A", RA, "–"), (r"\eta_G", etaG, "–")])
+    RAa = g["fac_out"]
+    er = b.step("Courbon compared with the grillage", "Class AA tracked at the kerb in both methods. Above 1 means the hand method gives the outer girder more load than the grillage, "
+                "so the design is on the safe side.", r"\eta_r", r"\frac{R_{A,AA}}{\eta_G}",
+                rf"\frac{{{num(RAa)}}}{{{num(etaG)}}}", RAa / etaG, "", [("R_{A,AA}", RAa, "–"), (r"\eta_G", etaG, "–")])
     b.check("Is Courbon on the safe side for the outer girder?", "1", 1.0, r"\eta_r", er, "", "Yes. Courbon gives the higher load.", "No. Design the outer girder with the grillage share instead.")
 
     checks = [(p.title, i["title"], i["ok"], i["text"]) for p in b.parts for i in p.items if i["kind"] == "check" and not i.get("info")]
     summary = [
         ("Deck slab", f"{num(ph)} mm bars at {num(s['spacing'])} mm (across), {s['long_bar']} mm bars at {num(s['long_spacing'])} mm (along)", f"Mu = {num(Mu)} kN·m/m, Vu = {num(Vu)} kN/m"),
+        ("Cantilever slab", (f"{num(ph)} mm top bars at {num(cant['spacing'])} mm over the outer girder, {num(cant['spacing_int'])} mm over the inner girders"
+                             if cant["ok_depth"] else "root too thin: increase the cantilever root thickness"), f"Mu = {num(Muk)} kN·m/m, governed by {cant['gov']}"),
         ("Main girders", f"{nb} bars of {num(pg)} mm in {g['rows']} rows; " + (f"{num(inp.stirrup_bar_mm)} mm {inp.stirrup_legs}-legged links at {num(svg)} mm" if svg else "links: section too small"), f"Mu = {num(Mg)} kN·m, Vu = {num(Vg)} kN"),
         ("Cross girders", f"{nc} bars of {num(pc)} mm top and bottom; " + (f"{num(inp.stirrup_bar_mm)} mm 2-legged links at {num(svc)} mm" if svc else "links: section too small"), f"Mu = {num(Muc)} kN·m, Vu = {num(Vuc)} kN"),
     ]
@@ -645,15 +873,16 @@ def build_document(inp, res):
         ("Cross girders", f"at {num(Lp)} m c/c, {num(bc * 1000)} mm wide, {num(Dc * 1000)} mm deep"),
         ("Deck slab / wearing coat", f"{num(t * 1000)} mm / {num(wc * 1000)} mm"), ("Kerb", f"{num(inp.kerb_width * 1000)} mm wide, {num(inp.kerb_depth * 1000)} mm high"),
         ("Concrete / steel", f"M{fck:.0f} / Fe {fy:.0f}"), ("Unit weights", f"concrete {num(gc)} kN/m³, wearing coat {num(inp.gamma_wc)} kN/m³"),
-        ("Live load", f"IRC Class AA tracked: {num(W)} kN on two tracks, each {num(aw)} m × {num(lt)} m, {num(st)} m c/c"),
+        ("Live load", ", ".join(LL.VEHICLES[k].name for k in inp.vehicles) + (", Class A" if inp.class_a else "") + " (IRC 6:2017)"),
+        ("Cantilever slab", f"{num(inp.cantilever_root_thickness * 1000)} mm at the girder, {num(t * 1000)} mm at the edge"),
         ("Clear cover", f"slab {num(inp.slab_cover_mm)} mm, girders {num(inp.girder_clear_cover_mm)} mm"),
     ]
     limits = [
-        "The overhanging (cantilever) part of the deck slab beyond the outer girders is not designed.",
-        "Top (hogging) steel in the slab over the girders is not designed.",
-        "Only IRC Class AA tracked loading is checked. Class 70R and Class A are not.",
-        "Bearings, substructure, foundations, wind, earthquake, temperature, shrinkage, fatigue and deflection are not checked.",
-        "Crack control is checked for the slab only.",
+        "Footpaths, Class B and Special Vehicle (SV) loading, and the congestion factor (IRC 6 Cl. 204.4) are not included.",
+        "Girders are not designed with compression steel; a girder that needs it is reported as too shallow.",
+        "A fatigue verification is not carried out; the tool only checks whether one is needed (IRC 112 Cl. 5.3.2.5).",
+        "Bearings, substructure, foundations, wind, earthquake, temperature, shrinkage and creep are not checked.",
+        "Deflection uses 0.7 of the uncracked stiffness, as IRC 112 Cl. 12.4.2 allows; long-term deflection is not computed.",
     ]
     verify = [(i["no"], i["title"], i["ref"] or "–") for p in b.parts for i in p.steps if i["verify"]]
     return {"name": inp.name, "parts": b.parts, "mismatch": b.mismatch, "symbols": sorted(b.used.items(), key=lambda kv: (re.sub(r"[\\{}_,]", "", kv[0]).lower(), kv[0])),
@@ -661,9 +890,10 @@ def build_document(inp, res):
             "warnings": [x for x in log.warnings if "changed from" in x or "raised from" in x], "inp": inp, "res": res,
             "forces": {
                 "A": [("Bending, short span", "kN·m/m", MBD, MBL, Mu), ("Bending, long span", "kN·m/m", MLD, MLL, MuL), ("Shear at girder face", "kN/m", VBD, VBL, Vu)],
-                "B": [("Bending, outer girder A", "kN·m", MD, MA, MuA), ("Bending, inner girder B", "kN·m", MD, MB, MuB),
+                "B": [("Bending at girder face (hogging)", "kN·m/m", MDk, MLk, Muk), ("Shear at girder face", "kN/m", VDk, VLk, Vuk)],
+                "C": [("Bending, outer girder A", "kN·m", MD, MA, MuA), ("Bending, inner girder B", "kN·m", MD, MB, MuB),
                       ("Shear, outer girder A", "kN", VD, VLA, VuA), ("Shear, inner girder B", "kN", VD, VLB, VuB)],
-                "C": [("Bending", "kN·m", MDc, ML, Muc), ("Shear", "kN", RD, VL, Vuc)]},
+                "D": [("Bending", "kN·m", MDc, ML, Muc), ("Shear", "kN", RD, VL, Vuc)]},
             "materials": [
                 ("Concrete grade", "", f"M{fck:.0f}", ""),
                 ("Characteristic compressive strength", "f_{ck}", f"{num(fck)} N/mm²", CL.ref("table_6_5")),
@@ -680,12 +910,16 @@ def build_document(inp, res):
             "loads": [
                 ("Dead load", "Self weight of slab, girders, cross girders and kerbs, from the unit weights", CL.ref("unit_weights")),
                 ("Superimposed dead load", f"Wearing coat {num(wc * 1000)} mm; railing {num(inp.railing_load)} kN/m per side", CL.ref("unit_weights")),
-                ("Live load", f"IRC Class AA tracked: {num(W)} kN on two tracks {num(aw)} m × {num(lt)} m, {num(st)} m apart", CL.ref("class_aa")),
-                ("Vehicle position", f"At least {num(AA['clearance_kerb'])} m from the kerb face (Class AA needs a carriageway of 5.3 m or more)", CL.ref("kerb_clearance")),
-                ("Impact", "Tracked vehicle: 25% up to 5 m span, falling to 10% at 9 m; 10% from 9 m to 40 m. Slab and cross girder use their own span.", CL.ref("impact_aa") + "; Cl. 208.5")],
+                *[(LL.VEHICLES[k].name, vehicle_summary(LL.VEHICLES[k]), LL.VEHICLES[k].ref) for k in inp.vehicles],
+                *([("Class A", vehicle_summary(LL.VEHICLES["A"]), LL.VEHICLES["A"].ref)] if inp.class_a else []),
+                ("Lane combinations", "Carriageway under 9.6 m: one Class AA / 70R, or two lanes of Class A. 9.6 m to 13.1 m: one Class AA / 70R with one lane of Class A, "
+                 "or three lanes of Class A, with 10% off the girder effects for three lanes (but not below the two-lane case).", CL.ref("ll_combos")),
+                ("Impact", "Tracked: 25% up to 5 m, falling to 10% at 9 m, 10% beyond. Wheeled Class AA / 70R: 25% up to 12 m, then 4.5/(6+L). Class A: 4.5/(6+L). "
+                 "Slab, cantilever and cross girder use their own span.", CL.ref("impact_aa") + ", 208.2; Cl. 208.5")],
             "combos": [
                 ("ULS, basic", f"1.35 DL + {num(gsf)} surfacing + 1.5 LL", "Strength: bending, shear", CL.ref("uls_basic") + ("" if gsf == 1.75 else " (textbook uses 1.35 on surfacing; the code gives 1.75)")),
                 ("SLS, rare", f"1.0 DL + {num(gss)} surfacing + 1.0 LL", "Steel stress limit 0.8 f_y", CL.ref("sls") + "; Note 7"),
+                ("SLS, frequent", f"1.0 DL + {num(gss)} surfacing + 0.75 LL", "Live load deflection", CL.ref("frequent")),
                 ("SLS, quasi-permanent", f"1.0 DL + {num(gss)} surfacing + 0 LL", "Crack control (bar size and spacing)", CL.ref("sls") + "; Note 7")]}
 
 
@@ -788,7 +1022,7 @@ def fig_girder(inp, g):
 
 # ============================================================== Word =======
 _CMD = {"times": "×", "le": "≤", "ge": "≥", "sum": "∑", "pi": "π", "gamma": "γ", "mu": "μ", "alpha": "α", "rho": "ρ", "nu": "ν", "phi": "ϕ",
-        "sigma": "σ", "theta": "θ", "eta": "η", "cot": "cot", "min": "min", "max": "max"}
+        "sigma": "σ", "theta": "θ", "eta": "η", "delta": "δ", "Delta": "Δ", "lambda": "λ", "beta": "β", "cot": "cot", "min": "min", "max": "max"}
 _M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 
 
@@ -1066,7 +1300,7 @@ def to_docx(doc):
                     foot.append(it["note"])
                 if foot:
                     w.add_paragraph(" ".join(foot))
-        if part.letter == "B":
+        if part.letter == "C":
             w.add_picture(fig_girder(inp, doc["res"]["girders"]), width=Cm(11.5))
             w.paragraphs[-1].paragraph_format.keep_with_next = True
             w.add_paragraph("Figure 2. Main girder with the steel provided. Links are drawn as one outer loop for clarity.")
@@ -1261,7 +1495,10 @@ def to_report_docx(doc):
     tb = table(["Item", "Details"], [4.2, 13.2], [
         ["Project", doc["name"]], ["Structure", f"Simply supported RCC T-girder deck, {inp.n_girders} girders, cross girders at {num(inp.cross_girder_spacing)} m"],
         ["Design codes", "IRC 6:2017 (loads), IRC 112:2020 (concrete design)"],
-        ["Method", "Deck slab: Pigeaud's method and effective width (IRC 112 Annexure B-3). Girders: Courbon's method, checked by a grillage analysis"],
+        ["Method", "Deck slab: Pigeaud's method and effective width (IRC 112 Annexure B-3). Cantilever: effective width 1.2a + b1. "
+                   "Girders: Courbon's method and lever rule, checked by a grillage analysis"],
+        ["Live load", ", ".join(LL.VEHICLES[k].name for k in inp.vehicles) + (", Class A" if inp.class_a else "")
+                      + "; lane combinations of IRC 6:2017 Table 6, worst case for each member"],
         ["Units", "kN, m, mm, N/mm² (as stated in each row)"], ["Date", f"{datetime.date.today():%d %B %Y}"]])
     gap(8)
     w.add_heading("1  Summary of design checks", 1)
@@ -1272,9 +1509,9 @@ def to_report_docx(doc):
     tb = table(["Member", "Check", "Demand", "Capacity", "Unit", "Ratio", "Result"], W7)
     for part, i in checks_all:
         ratio = i["demand"] / i["cap"] if i["cap"] else float("nan")
-        if part.letter == "D":
+        if part.letter == "E":
             ratio = i["cap"] and 1 / (i["cap"])
-        add_row(tb, [part.title if part.letter != "D" else "Load sharing", i["title"].rstrip("?"), num(i["demand"]), num(i["cap"]), i["unit"] or "–",
+        add_row(tb, [part.title if part.letter != "E" else "Load sharing", i["title"].rstrip("?"), num(i["demand"]), num(i["cap"]), i["unit"] or "–",
                      f"{ratio:.2f}", {"t": "OK" if i["ok"] else "NG", "b": True, "c": OKC if i["ok"] else NGC}], W7, fill=None if i["ok"] else "FBE3E1")
     p = w.add_paragraph(); r = p.add_run("Ratio = demand ÷ capacity. OK when the ratio is 1.00 or less. For the load-sharing check, the ratio is grillage ÷ Courbon."); r.font.size, r.font.color.rgb = Pt(8.5), GREY
     gap(6)
@@ -1307,7 +1544,7 @@ def to_report_docx(doc):
 
     # ---------------------------------------------- 3.. member sections --
     for no, part in enumerate(doc["parts"], start=3):
-        w.add_heading(f"{no}  {part.title}", 1).paragraph_format.page_break_before = part.letter != "D"
+        w.add_heading(f"{no}  {part.title}", 1).paragraph_format.page_break_before = part.letter != "E"
         p = w.add_paragraph(part.intro); p.runs[0].font.size = Pt(9.5)
         sub = 1
         if part.letter in doc["forces"]:
@@ -1315,7 +1552,7 @@ def to_report_docx(doc):
             tb = table(["Action", "Unit", "Dead load (DL), incl. surfacing", "Live load (LL), incl. impact", "ULS (see 2.4)"], [4.6, 2.0, 3.0, 4.0, 3.8])
             for a, u, d_, l_, u_ in doc["forces"][part.letter]:
                 add_row(tb, [a, u, num(d_), num(l_), {"t": num(u_), "b": True}], [4.6, 2.0, 3.0, 4.0, 3.8])
-            if part.letter == "B":
+            if part.letter == "C":
                 gap(4)
                 w.add_picture(fig_girder(inp, res["girders"]), width=Cm(8))
                 w.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER

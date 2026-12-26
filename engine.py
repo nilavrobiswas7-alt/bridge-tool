@@ -3,7 +3,7 @@ import math
 import copy
 from inputs import BridgeInput, validate_scope
 from calclog import CalcLog
-from design import design_deck_slab, design_girders, design_cross_girders
+from design import design_deck_slab, design_cantilever, design_girders, design_cross_girders
 from grillage import solve_grillage
 
 
@@ -19,7 +19,14 @@ def run_design(inp: BridgeInput, strict: bool = True) -> dict:
     log = CalcLog()
     for p in problems:
         log.warn("Outside v1 scope: " + p)
+    # Equal bays: the span must be a whole number of cross girder spacings
+    bays = max(1, round(inp.span / inp.cross_girder_spacing))
+    if abs(inp.span / bays - inp.cross_girder_spacing) > 1e-6:
+        log.warn(f"Cross girder spacing changed from {inp.cross_girder_spacing:g} m to "
+                 f"{inp.span / bays:.3f} m so that {bays} equal bays fit the span.")
+        inp.cross_girder_spacing = inp.span / bays
     slab = design_deck_slab(inp, log)
+    cant = design_cantilever(inp, log, slab)
     # The effective cover of the girder steel depends on how many rows of bars
     # are needed, which depends on the cover: iterate on a scratch log first.
     for _ in range(6):
@@ -45,5 +52,5 @@ def run_design(inp: BridgeInput, strict: bool = True) -> dict:
     if over < 1.0:
         log.warn("Courbon's method gives a lower outer-girder share than the grillage: "
                  "design the outer girder with the grillage value.")
-    return {"input": inp, "log": log, "slab": slab, "girders": girders, "cross": cross,
+    return {"input": inp, "log": log, "slab": slab, "cantilever": cant, "girders": girders, "cross": cross,
             "grillage": gr}

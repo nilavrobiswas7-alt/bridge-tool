@@ -18,12 +18,13 @@ from staad import write_std
 # Example 8.7 data. The book chose 16 mm bars at 150 mm in the slab; we fix
 # the same spacing so the checks that follow are comparable.
 EXAMPLE_8_7 = BridgeInput(name="Example 8.7: 16 m RCC T-beam bridge (Class AA tracked)",
-                          span=16.0, carriageway=7.5, n_girders=3, girder_spacing=2.5,
+                          span=16.0, carriageway=7.5, n_girders=3, girder_spacing=2.5, slab_thickness=0.20, girder_width=0.30,
                           slab_bar_spacing_mm=150,
                           # Choices the textbook made that differ from IRC 6:2017 / IRC 112:2020,
                           # kept here so the example can be compared with the book:
                           gamma_concrete=24.0, gamma_surfacing_uls=1.35, gamma_surfacing_sls=1.0,
-                          poisson=0.15, cross_girder_impact_own_span=False)
+                          poisson=0.15, cross_girder_impact_own_span=False,
+                          vehicles=("AA_T",), class_a=False, cantilever_root_thickness=None)   # the book checks Class AA tracked only
 
 # (section, symbol, book value, slide, why the engine may differ)
 BOOK = [
@@ -51,7 +52,8 @@ BOOK = [
     ("Main girders", "M_{L,A}", 1513, 46, ""),
     ("Main girders", "M_{L,B}", 912, 46, ""),
     ("Main girders", "V_{L,B}", 402.6, 46, ""),
-    ("Main girders", "V_{L,A}", 280.5, 46, ""),
+    ("Main girders", "V_{L,A}", 280.5, 46, "The book keeps the vehicle placed for girder B. The engine moves it as close to the kerb as "
+                                           "allowed, which gives the outer girder its largest shear."),
     ("Main girders", "g_{side}", 15.116, 45, ""),
     ("Main girders", "g_d", 21.66, 45, ""),
     ("Main girders", "g_r", 10.08, 48, ""),
@@ -61,7 +63,7 @@ BOOK = [
     ("Main girders", "V_D", 292, 48, ""),
     ("Main girders", "M_{u,A}", 3914, 49, ""),
     ("Main girders", "M_{u,B}", 3012, 49, ""),
-    ("Main girders", "V_{u,A}", 814.4, 49, ""),
+    ("Main girders", "V_{u,A}", 814.4, 49, "Follows V_L,A."),
     ("Main girders", "V_{u,B}", 998, 49, ""),
     ("Main girders", "x_u", 125, 50, "Engine uses the IRC 112 Cl. 7.6.1.2 effective flange for the outer girder (3.1 m); the book used 2.5 m."),
     ("Main girders", "A_{st}", 7753, 50, "Follows the flange width; both give 16 bars of 25 mm."),
@@ -75,9 +77,10 @@ BOOK = [
     ("Cross girders", "P", 271.25, 53, ""),
     ("Cross girders", "M_L", 293.37, 53, ""),
     ("Cross girders", "M_D", 25.10, 53, ""),
-    ("Cross girders", "V_L", 198.917, 53, "The book prints '× 1.5' but its value uses the 1.1 impact factor."),
+    ("Cross girders", "V_L", 198.917, 53, "The book keeps the tracks centred for moment. The engine also moves them towards the kerb, "
+                                         "which raises the outer reaction and so the shear. (The book prints '× 1.5' but uses 1.1.)"),
     ("Cross girders", "M_u", 474, 53, ""),
-    ("Cross girders", "V_u", 337, 54, "Arithmetic slip in the book: 1.35 × 30.47 + 1.5 × 198.917 = 339.5 kN."),
+    ("Cross girders", "V_u", 337, 54, "Follows V_L. (Arithmetic slip in the book: 1.35 × 30.47 + 1.5 × 198.917 = 339.5 kN.)"),
     ("Cross girders", "n_{cg}", 4, 54, "Book provides 4 bars as a detailing choice; 2 bars of 25 mm meet the strength requirement."),
 ]
 

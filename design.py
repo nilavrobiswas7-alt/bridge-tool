@@ -9,6 +9,7 @@ from calclog import CalcLog
 import irc
 import clauses as C
 from pigeaud import pigeaud
+import liveload as LL
 
 AA = irc.CLASS_AA_TRACKED
 F = irc.LOAD_FACTORS_ULS
@@ -17,6 +18,14 @@ F = irc.LOAD_FACTORS_ULS
 def uls(inp, D, Dwc, Lv):
     """IRC 6:2017 Table B.2: 1.35 on structural dead load, 1.75 on surfacing, 1.5 on live load."""
     return F["dead"] * (D - Dwc) + inp.gamma_surfacing_uls * Dwc + F["live"] * Lv
+
+
+def vehicle_keys(inp):
+    """Vehicles checked: the heavy ones chosen, plus Class A where the lane rules allow it."""
+    keys = list(inp.vehicles)
+    if inp.class_a:
+        keys.append("A")
+    return keys
 
 
 def bar_area(d_mm):
@@ -36,27 +45,37 @@ def design_deck_slab(inp: BridgeInput, log: CalcLog) -> dict:
                    r"g_{wc} = t_{wc}\,\gamma_{wc}", C.ref("unit_weights"))
     g = log.add(S, "Total dead load", "g", g_slab + g_wc, "kN/m²")
 
-    # --- Live load moment: one track at the centre of the panel ------------
-    u = log.add(S, "Load spread across span", "u", AA["track_width"] + 2 * wc, "m",
-                r"u = 0.85 + 2\,t_{wc}", C.ref("effective_width") + " (45° dispersion through wearing coat)")
-    v = log.add(S, "Load spread along span", "v", AA["track_length"] + 2 * wc, "m",
-                r"v = 3.6 + 2\,t_{wc}")
-    m1, m2 = pigeaud(B, L, u, v)
-    log.add(S, "Pigeaud coefficient (short span)", "m_1", m1, "-",
-            r"m_1 = M_x/W \text{ (Navier series, } \nu=0)", "Pigeaud's theory",
-            "Computed from plate theory instead of read off the curves.")
-    log.add(S, "Pigeaud coefficient (long span)", "m_2", m2, "-")
+    # --- Live load moment: each vehicle in its worst position in the panel -
     mu = inp.poisson
-    imp = log.add(S, "Impact factor (slab panel)", "I_s", irc.impact_tracked(B), "-",
-                  "", C.ref("impact_aa") + "; span of the slab, Cl. 208.5")
     cont = 0.8
-    MBL = log.add(S, "LL moment, short span (incl. impact, continuity)", "M_{BL}",
-                  (1 + imp) * cont * W1 * (m1 + mu * m2), "kN·m",
-                  r"M_{BL} = (1+I)\,(0.8)\,W\,(m_1 + \mu\,m_2)", C.ref("poisson"),
-                  f"0.8 = continuity factor; μ = {mu:g} = Poisson's ratio of concrete")
-    MLL = log.add(S, "LL moment, long span", "M_{LL}",
-                  (1 + imp) * cont * W1 * (m2 + mu * m1), "kN·m",
-                  r"M_{LL} = (1+I)\,(0.8)\,W\,(m_2 + \mu\,m_1)")
+    cases = []
+    for key in vehicle_keys(inp):
+        v = LL.local_vehicle(key)
+        Mx, My, how = LL.slab_live_moment(v, B, L, wc, mu, inp.carriageway)
+        I = v.impact(B)
+        cases.append({"key": key, "name": v.name + (f" ({how})" if how else ""), "Mx": Mx, "My": My, "I": I,
+                      "M": (1 + I) * cont * Mx, "ML": (1 + I) * cont * My, "vehicle": v})
+    for c in cases:
+        log.add(S, f"LL moment, short span: {c['name']}", f"M_{{BL}}[{c['key']}]", c["M"], "kN·m",
+                r"M = (1+I)\,(0.8)\,\sum P_k (m_{1k} + \mu\,m_{2k})", "Pigeaud's method; " + C.ref("poisson"),
+                f"Impact I = {c['I']:.3f} ({c['vehicle'].impact_text()}, slab span {B:g} m)")
+    gov = max(cases, key=lambda c: c["M"])
+    if gov["vehicle"].kind == "tracked":                      # single patch: show the classic steps
+        v = gov["vehicle"]
+        u = log.add(S, "Load spread across span", "u", v.lines[0][1] + 2 * wc, "m",
+                    r"u = a_t + 2\,t_{wc}", C.ref("effective_width") + " (45° dispersion through wearing coat)")
+        vv = log.add(S, "Load spread along span", "v", v.axles[0][2] + 2 * wc, "m", r"v = l_t + 2\,t_{wc}")
+        m1, m2 = pigeaud(B, L, u, min(vv, L))
+        log.add(S, "Pigeaud coefficient (short span)", "m_1", m1, "-",
+                r"m_1 = M_x/W \text{ (Navier series, } \nu=0)", "Pigeaud's theory",
+                "Computed from plate theory instead of read off the curves.")
+        log.add(S, "Pigeaud coefficient (long span)", "m_2", m2, "-")
+    imp = log.add(S, "Impact factor (slab panel), governing vehicle", "I_s", gov["I"], "-",
+                  "", C.ref("impact_aa") + "; span of the slab, Cl. 208.5")
+    MBL = log.add(S, "LL moment, short span (governing)", "M_{BL}", gov["M"], "kN·m",
+                  r"M_{BL} = \max(\text{all vehicles})", "", f"Governed by {gov['name']}")
+    MLL = log.add(S, "LL moment, long span (governing)", "M_{LL}", max(c["ML"] for c in cases), "kN·m",
+                  r"M_{LL} = (1+I)\,(0.8)\,\sum P_k (m_{2k} + \mu\,m_{1k})")
 
     # --- Dead load moments: UDL over the whole panel ----------------------
     Wd = g * B * L
@@ -70,20 +89,30 @@ def design_deck_slab(inp: BridgeInput, log: CalcLog) -> dict:
     MBDw = log.add(S, "Part of M_BD from surfacing", "M_{BD,wc}", MBD * fwc, "kN·m", r"M_{BD,wc} = M_{BD}\,g_{wc}/g")
     MLDw = log.add(S, "Part of M_LD from surfacing", "M_{LD,wc}", MLD * fwc, "kN·m")
 
-    # --- Live load shear: track placed with its spread just inside the face
+    # --- Live load shear: wheel line placed with its spread just inside the face
     l0 = B - inp.girder_width
-    disp = AA["track_width"] + 2 * (wc + t)
-    x = log.add(S, "Load position from beam face", "x", disp / 2, "m",
-                r"x = (0.85 + 2(t_{wc}+t))/2")
     ratio = (L - inp.cross_girder_width) / l0
+    scases = []
+    for key in vehicle_keys(inp):
+        v = LL.local_vehicle(key)
+        V0, info = LL.slab_live_shear(v, l0, L, wc, t, irc.alpha_continuous, ratio)
+        I = v.impact(B)
+        scases.append({"key": key, "name": v.name, "V": (1 + I) * V0, "I": I, "info": info, "vehicle": v})
+        log.add(S, f"LL shear: {v.name}", f"V_{{BL}}[{key}]", (1 + I) * V0, "kN/m",
+                r"V = (1+I)\sum \frac{P}{b_{eff}}\,\frac{l_0 - a}{l_0}", C.ref("effective_width"),
+                "Wheel or track line next to the girder face; other lines at their spacing")
+    sg = max(scases, key=lambda c: c["V"])
+    v = sg["vehicle"]
+    x = log.add(S, "Load position from beam face", "x", sg["info"][0], "m",
+                r"x = (a_t + 2(t_{wc}+t))/2")
     alpha = log.add(S, "Effective width coefficient", "\\alpha", irc.alpha_continuous(ratio), "-",
                     "", C.ref("effective_width") + ", continuous slab", f"ratio = {ratio:.2f}")
     beff = log.add(S, "Effective width of slab", "b_{eff}",
-                   alpha * x * (1 - x / l0) + AA["track_length"] + 2 * wc, "m",
-                   r"b_{eff} = \alpha\,x\,(1 - x/l_0) + b_1", C.ref("effective_width"))
-    VBL = log.add(S, "LL shear (incl. impact)", "V_{BL}",
-                  (1 + imp) * (W1 / beff) * (l0 - x) / l0, "kN/m",
-                  r"V_{BL} = (1+I)\,\frac{W}{b_{eff}}\,\frac{l_0 - x}{l_0}")
+                   alpha * x * (1 - x / l0) + v.axles[0][2] + 2 * wc, "m",
+                   r"b_{eff} = \alpha\,x\,(1 - x/l_0) + b_1", C.ref("effective_width"),
+                   f"For one axle or track of {v.name}")
+    VBL = log.add(S, "LL shear (incl. impact, governing)", "V_{BL}", sg["V"], "kN/m",
+                  r"V_{BL} = \max(\text{all vehicles})", "", f"Governed by {v.name}")
     VBD = log.add(S, "DL shear", "V_{BD}", g * l0 / 2, "kN/m", r"V_{BD} = g\,l_0/2")
     VBDw = log.add(S, "Part of V_BD from surfacing", "V_{BD,wc}", VBD * fwc, "kN/m")
 
@@ -136,7 +165,8 @@ def design_deck_slab(inp: BridgeInput, log: CalcLog) -> dict:
                    C.ref("vrdc"), "IRC 112:2020 B3.2 says a slab designed by the effective width method "
                    "need not be checked for shear; this tool checks it anyway (bending is by Pigeaud).")
     if VRdc < Vu:
-        log.warn(f"Deck slab: V_u = {Vu:.1f} kN/m exceeds V_Rd,c = {VRdc:.1f} kN/m. "
+        log.warn(f"Deck slab: V_u = {Vu:.1f} kN/m exceeds V_Rd,c = {VRdc:.1f} kN/m (IRC 112 B3.2 exempts slabs designed "
+                 "by the effective width method; the bending here is by Pigeaud, so the check is kept). "
                  "Increase the slab thickness or the tension steel.")
 
     # --- Serviceability: stress (rare) and crack control (quasi-permanent) -
@@ -164,12 +194,100 @@ def design_deck_slab(inp: BridgeInput, log: CalcLog) -> dict:
             "", C.ref("crack_tables"))
     if sig > 0.8 * inp.fyk:
         log.warn("Deck slab: steel stress exceeds 0.8 f_yk.")
+    log.add(S, "Fatigue: stress below 300 MPa?", "\\sigma_s < 300", 1.0 if sig < 300 else 0.0, "", "", C.ref("fatigue"),
+            "Fatigue verification is not needed." if sig < 300 else "A fatigue verification is required (not done by this tool).")
+    if sig >= 300:
+        log.warn("Deck slab: steel stress under the rare combination is 300 MPa or more; a fatigue verification is required.")
     if inp.slab_bar_mm > dmax or s > smax:
         log.warn("Deck slab: crack control limits not met.")
 
     return {"Mu": Mu, "Vu": Vu, "d": d, "Ast": Ast, "bar": inp.slab_bar_mm, "spacing": s,
             "As_prov": As_prov, "long_bar": 10, "long_spacing": sL, "VRdc": VRdc,
-            "sigma_s": sig, "sigma_qp": sig_qp, "MBL": MBL, "MBD": MBD, "VBL": VBL, "VBD": VBD}
+            "sigma_s": sig, "sigma_qp": sig_qp, "MBL": MBL, "MBD": MBD, "VBL": VBL, "VBD": VBD,
+            "cases": cases, "scases": scases, "gov": gov, "sgov": sg, "MLL": MLL}
+
+
+# ================================================= 1b. Cantilever slab ======
+def design_cantilever(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
+    """Cantilever slab beyond the outer girder, and the top steel over the girders."""
+    S = "Cantilever slab"
+    t, wc, gc = inp.slab_thickness, inp.wearing_coat, inp.gamma_concrete
+    lc = log.add(S, "Cantilever length from girder face", "l_c", inp.overhang - inp.girder_width / 2, "m",
+                 r"l_c = \text{overhang} - b_w/2")
+    p = log.add(S, "Carriageway part of the cantilever", "l_{cw}", lc - inp.kerb_width, "m", r"l_{cw} = l_c - b_k")
+    # dead load per metre run
+    t0 = inp.cantilever_root_thickness
+    M_s = gc * (t0 * lc ** 2 / 2 + (t - t0) * lc ** 2 / 3)          # tapers from t0 at the girder to t at the edge
+    M_k = inp.kerb_depth * inp.kerb_width * gc * (lc - inp.kerb_width / 2)
+    M_r = inp.railing_load * (lc - inp.kerb_width / 2)
+    M_w = wc * inp.gamma_wc * p ** 2 / 2
+    MD = log.add(S, "Dead load moment at girder face", "M_{D,c}", M_s + M_k + M_r + M_w, "kN·m/m",
+                 r"M_D = M_{slab} + W_k (l_c - \tfrac{b_k}{2}) + g_{rl} (l_c - \tfrac{b_k}{2}) + g_{wc} \tfrac{l_{cw}^2}{2}",
+                 C.ref("unit_weights"), f"Slab {M_s:.2f}, kerb {M_k:.2f}, railing {M_r:.2f}, surfacing {M_w:.2f} kN·m/m")
+    MDw = log.add(S, "Part of M_D,c from surfacing", "M_{D,c,wc}", M_w, "kN·m/m")
+    VD = log.add(S, "Dead load shear at girder face", "V_{D,c}",
+                 gc * lc * (t0 + t) / 2 + inp.kerb_depth * inp.kerb_width * gc + inp.railing_load + wc * inp.gamma_wc * p, "kN/m")
+    VDw = wc * inp.gamma_wc * p
+    # live load: each vehicle at its least clearance from the kerb
+    cases = []
+    for key in vehicle_keys(inp):
+        v = LL.local_vehicle(key)
+        M0, V0, a, load = LL.cantilever_live(v, p, wc)
+        I = v.impact(max(lc, 0.1))
+        cases.append({"key": key, "name": v.name, "M": (1 + I) * M0, "V": (1 + I) * V0, "a": a, "I": I})
+        log.add(S, f"LL moment: {v.name}", f"M_{{L,c}}[{key}]", (1 + I) * M0, "kN·m/m",
+                r"M = (1+I)\frac{P\,a}{b_{eff}},\ b_{eff} = 1.2a + b_1", C.ref("cantilever_width"),
+                (f"Outer wheel/track {v.kerb:g} m from the kerb; load centre {a:.2f} m from the girder face; I = {I:.2f}"
+                 if a is not None else f"With {v.kerb:g} m kerb clearance the vehicle does not reach the cantilever."))
+    gm = max(cases, key=lambda c: c["M"])
+    gvc = max(cases, key=lambda c: c["V"])
+    ML = log.add(S, "LL moment (governing)", "M_{L,c}", gm["M"], "kN·m/m", "", "",
+                 f"Governed by {gm['name']}" if gm["M"] > 0 else "No vehicle reaches the cantilever")
+    VL = log.add(S, "LL shear (governing)", "V_{L,c}", gvc["V"], "kN/m")
+    Mu = log.add(S, "Design moment (hogging)", "M_{u,c}", uls(inp, MD, MDw, ML), "kN·m/m",
+                 r"M_u = 1.35(M_D - M_{D,wc}) + \gamma_{sf} M_{D,wc} + 1.5 M_L", F["clause"])
+    Vu = log.add(S, "Design shear", "V_{u,c}", uls(inp, VD, VDw, VL), "kN/m")
+    b = 1000.0
+    d = log.add(S, "Effective depth at the root (top steel)", "d_c", t0 * 1000 - inp.slab_cover_mm - inp.slab_bar_mm / 2, "mm",
+                r"d_c = t_0 - c - \phi/2", "", f"Root thickness t₀ = {t0 * 1000:.0f} mm")
+    d_req = math.sqrt(Mu * 1e6 / (0.138 * inp.fck * b))
+    log.add(S, "Depth required (balanced section)", "d_{req,c}", d_req, "mm", r"d_{req} = \sqrt{M_u / (0.138 f_{ck} b)}",
+            C.ref("is456_flexure"), "", verify=True)
+    ok_depth = 4.598 * Mu * 1e6 / (inp.fck * b * d * d) < 1
+    if not ok_depth:
+        log.warn(f"Cantilever slab: root depth {d:.0f} mm is too small for M_u = {Mu:.1f} kN·m/m "
+                 f"(needs about {d_req:.0f} mm). Increase the cantilever root thickness or shorten the overhang.")
+    Ast_c = log.add(S, "Top steel required at outer girder", "A_{st,c}",
+                    max(irc.ast_singly(Mu, b, d, inp.fck, inp.fyk), irc.as_min(inp.fck, inp.fyk, b, d)) if ok_depth else float("nan"), "mm²/m",
+                    r"M_u = 0.87 f_y A_{st} d\,(1 - \tfrac{A_{st} f_y}{b d f_{ck}})", C.ref("is456_flexure") + "; " + C.ref("as_min"))
+    # hogging over interior girders: Pigeaud with 0.8 continuity, support moment taken equal to the span moment
+    Ast_i = log.add(S, "Top steel over interior girders", "A_{st,top}", slab["Ast"], "mm²/m", "", "",
+                    "Continuous slab: support moment taken equal to the span moment (0.8 continuity factor both ways)")
+    need = max(Ast_c, Ast_i) if ok_depth else Ast_i
+    ab = bar_area(inp.slab_bar_mm)
+    s = min(math.floor(1000 * ab / need / 10) * 10, 250)
+    As_prov = log.add(S, "Top steel provided over the outer girder", "A_{s,c,prov}", 1000 * ab / s, "mm²/m", "", "",
+                      f"{inp.slab_bar_mm:.0f} mm bars at {s:.0f} mm")
+    s_i = min(math.floor(1000 * ab / Ast_i / 10) * 10, 250)
+    VRdc = log.add(S, "Shear resistance (for information)", "V_{Rd,c,c}", irc.vrdc(inp.fck, b, d, As_prov)["VRdc"], "kN/m", "",
+                   C.ref("vrdc"), "IRC 112:2020 B3.2: a slab designed by the effective width method need not be checked "
+                   "for shear, so this value is not a pass/fail check.")
+    # live load deflection at the tip, frequent combination, 0.7 of uncracked inertia
+    I1 = 0.7 * (((t0 + t) / 2) ** 3) / 12            # m⁴ per m, mean thickness
+    E = inp.Ec_gpa * 1e6
+    dfl = 0.0
+    if gm["M"] > 0 and gm["a"]:
+        Pm = gm["M"] / gm["a"]                      # equivalent load per metre at a
+        dfl = 0.75 * Pm * gm["a"] ** 2 * (3 * lc - gm["a"]) / (6 * E * I1) * 1000
+    log.add(S, "Live load deflection at the tip", "\\delta_c", dfl, "mm",
+            r"\delta = 0.75\,\frac{P a^2 (3 l_c - a)}{6 E I_{eff}}", C.ref("frequent") + "; " + C.ref("deflection"))
+    dlim = log.add(S, "Deflection limit", "\\delta_{c,lim}", lc * 1000 / 300, "mm", r"l_c/300", C.ref("deflection"))
+    if dfl > dlim:
+        log.warn("Cantilever slab: live load deflection exceeds cantilever span/300.")
+    return {"lc": lc, "p": p, "MD": MD, "ML": ML, "VD": VD, "VL": VL, "Mu": Mu, "Vu": Vu, "d": d, "Ast": Ast_c,
+            "Ast_top_int": Ast_i, "spacing": s, "spacing_int": s_i, "As_prov": As_prov, "VRdc": VRdc,
+            "deflection": dfl, "deflection_limit": dlim, "cases": cases, "gov": gm["name"], "ok_depth": ok_depth,
+            "t0": t0}
 
 
 # ===================================================== 2. Main girders ======
@@ -224,48 +342,86 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     n = len(xs)
     W = AA["total_load"]; W1 = W / 2
 
-    # --- Courbon reaction factors -----------------------------------------
+    # --- Class AA tracked at the kerb: used for the grillage check -------
     left = -inp.carriageway / 2 + AA["clearance_kerb"] + AA["track_width"] / 2
+    left = max(left, xs[0])             # the grillage model has no cantilever members: keep the tracks over the girders
     tracks = [left, left + AA["track_cc"]]
-    fac, e = courbon_factors(inp, tracks, [W1, W1])
-    log.add(S, "Eccentricity of Class AA", "e", abs(e), "m",
-            r"e = \tfrac{B}{2} - 1.2 - 0.425 - 1.025", AA["clause"],
-            "Vehicle kept 1.2 m from the kerb for maximum eccentricity")
-    log.add(S, "Courbon factor, outer girder", "R_A", fac[0], "× W",
-            r"R_i = W\left[\tfrac{1}{n} + \tfrac{e\,x_i}{\sum x^2}\right]", "Courbon's method")
-    inner_fac = max(fac[1:-1])
-    log.add(S, "Courbon factor, inner girder", "R_B", inner_fac, "× W")
+    fac_aa, _ = courbon_factors(inp, tracks, [W1, W1])
     ratio = inp.span / inp.carriageway
     if not 2.0 <= ratio <= 4.0:
         log.warn(f"Courbon's method: span/width = {ratio:.2f} is outside the usual 2-4 range.")
 
-    # --- Live load moment --------------------------------------------------
-    imp = log.add(S, "Impact factor (girder)", "I_g", irc.impact_tracked(inp.span), "-",
-                  "", C.ref("impact_aa"))
-    lt = AA["track_length"]
-    M_LL = log.add(S, "Max LL moment (whole vehicle)", "M_{LL,0}",
-                   W * (inp.span / 4 - lt / 8), "kN·m",
-                   r"M = W\left(\tfrac{L}{4} - \tfrac{3.6}{8}\right)", "",
-                   "Track centred at mid-span (influence line)")
-    ML_out = log.add(S, "LL moment, outer girder", "M_{L,A}", M_LL * (1 + imp) * fac[0], "kN·m",
-                     r"M_{L,A} = M\,(1+I)\,R_A")
-    ML_in = log.add(S, "LL moment, inner girder", "M_{L,B}", M_LL * (1 + imp) * inner_fac, "kN·m")
+    # --- Live load: every lane combination of IRC 6:2017 Table 6 ----------
+    L = inp.span
+    sx2 = sum(x * x for x in xs)
+    combos = LL.combinations(inp.carriageway, tuple(inp.vehicles), inp.class_a)
+    if not combos:
+        raise ValueError("No IRC live load combination fits this carriageway.")
+    vdata = {}
+    for k in set(k for c in combos for k in c.vehicles):
+        v = LL.VEHICLES[k]
+        M0, where = LL.max_moment(v, L)
+        vdata[k] = {"M0": M0, "where": where, "Vs": LL.max_support_reaction(v, L), "I": v.impact(L),
+                    "dfl": LL.midspan_deflection_factor(v, L)}
+    cases = []
+    for c in combos:
+        best = {"Mo": (0, None), "Mi": (0, None), "Vo": (0, None), "Vi": (0, None), "Do": (0, None)}
+        for grp in LL.placements(c.vehicles, inp.carriageway):
+            M = [0.0] * n; V = [0.0] * n; Dfl = [0.0] * n
+            for v, y0 in grp:
+                dv = vdata[v.key]
+                yc = y0 + sum(yy * f for yy, _, f in v.lines) / sum(f for _, _, f in v.lines)
+                for i, x in enumerate(xs):
+                    share = 1 / n + yc * x / sx2
+                    M[i] += c.reduction * dv["M0"] * (1 + dv["I"]) * share
+                    Dfl[i] += c.reduction * dv["dfl"] * (1 + dv["I"]) * share
+                for yy, _, f in v.lines:
+                    R = LL.lever(xs, f, y0 + yy)
+                    for i in range(n):
+                        V[i] += c.reduction * dv["Vs"] * (1 + dv["I"]) * R[i]
+            for key, val in (("Mo", M[0]), ("Mi", max(M[1:-1])), ("Vo", V[0]), ("Vi", max(V[1:-1])), ("Do", Dfl[0])):
+                if val > best[key][0]:
+                    best[key] = (val, grp)
+        cases.append({"combo": c, **best})
+        nm = c.name + (f" (×{c.reduction:g}, {c.lanes} lanes)" if c.reduction < 1 else "")
+        log.add(S, f"LL moment, outer girder: {nm}", f"M_{{L,A}}[{c.name}]", best["Mo"][0], "kN·m",
+                r"M = \sum (1+I)\,M_0\,\left(\tfrac{1}{n} + \tfrac{e\,x_A}{\sum x^2}\right)",
+                "Courbon's method; " + LL.VEHICLES[c.vehicles[0]].ref,
+                "Vehicles packed towards the kerb nearest the girder; " + "; ".join(
+                    f"{LL.VEHICLES[k].name}: M0 = {vdata[k]['M0']:.0f} kN·m, I = {vdata[k]['I']:.3f}" for k in dict.fromkeys(c.vehicles)))
+        log.add(S, f"LL moment, inner girder: {nm}", f"M_{{L,B}}[{c.name}]", best["Mi"][0], "kN·m")
+        log.add(S, f"LL shear, outer girder: {nm}", f"V_{{L,A}}[{c.name}]", best["Vo"][0], "kN",
+                r"V = \sum (1+I)\,R_{sup}\,\eta_{lever}", "Lever rule across, vehicle at the support")
+        log.add(S, f"LL shear, inner girder: {nm}", f"V_{{L,B}}[{c.name}]", best["Vi"][0], "kN")
 
-    # --- Live load shear (textbook placement + lever rule) ---------------
-    a = lt / 2
-    long_fac = (inp.span - a) / inp.span
-    zB = xs[1]
-    R = lever_rule(xs, [(W1, zB), (W1, zB - AA["track_cc"])])
-    VL_in = log.add(S, "LL shear, inner girder", "V_{L,B}", R[1] * long_fac * (1 + imp), "kN",
-                    r"V = (1+I)\,R_{lever}\,\tfrac{L - 1.8}{L}", "",
-                    "One track over girder B, the other 2.05 m towards A, at the support")
-    VL_out = log.add(S, "LL shear, outer girder", "V_{L,A}", R[0] * long_fac * (1 + imp), "kN")
+    gM = max(cases, key=lambda c: c["Mo"][0])
+    if len(gM["combo"].vehicles) == 1:                    # classic Courbon steps for one vehicle
+        v, y0 = gM["Mo"][1][0]
+        yc = y0 + sum(yy * f for yy, _, f in v.lines) / sum(f for _, _, f in v.lines)
+        log.add(S, f"Eccentricity of {v.name}", "e", abs(yc), "m", "", v.ref,
+                f"Vehicle kept {v.kerb:g} m from the kerb for maximum eccentricity")
+        log.add(S, "Courbon factor, outer girder", "R_A", 1 / n + yc * xs[0] / sx2, "× W",
+                r"R_i = W\left[\tfrac{1}{n} + \tfrac{e\,x_i}{\sum x^2}\right]", "Courbon's method")
+        log.add(S, "Courbon factor, inner girder", "R_B", max(1 / n + yc * x / sx2 for x in xs[1:-1]), "× W")
+        log.add(S, "Max LL moment (whole vehicle)", "M_{LL,0}", vdata[v.key]["M0"], "kN·m",
+                r"M_0 = \max_x M(x)", "", vdata[v.key]["where"])
+    imp = log.add(S, "Impact factor (girder), governing vehicle", "I_g",
+                  vdata[gM["combo"].vehicles[0]]["I"], "-", "", C.ref("impact_aa"))
+    pick = lambda k: max(cases, key=lambda c: c[k][0])
+    ML_out = log.add(S, "LL moment, outer girder (governing)", "M_{L,A}", gM["Mo"][0], "kN·m",
+                     r"M_{L,A} = \max(\text{all combinations})", C.ref("ll_combos"), f"Governed by {gM['combo'].name}")
+    gi = pick("Mi")
+    ML_in = log.add(S, "LL moment, inner girder (governing)", "M_{L,B}", gi["Mi"][0], "kN·m", "", "", f"Governed by {gi['combo'].name}")
+    gvi = pick("Vi"); gvo = pick("Vo")
+    VL_in = log.add(S, "LL shear, inner girder (governing)", "V_{L,B}", gvi["Vi"][0], "kN", "", "", f"Governed by {gvi['combo'].name}")
+    VL_out = log.add(S, "LL shear, outer girder (governing)", "V_{L,A}", gvo["Vo"][0], "kN", "", "", f"Governed by {gvo['combo'].name}")
+    gD = pick("Do")
 
     # --- Dead load ----------------------------------------------------------
     gc = inp.gamma_concrete
     c = inp.overhang - inp.kerb_width - inp.girder_width / 2   # clear slab beyond rib face
     side = (inp.railing_load + inp.wearing_coat * c * inp.gamma_wc
-            + inp.slab_thickness * c * gc
+            + (inp.slab_thickness + inp.cantilever_root_thickness) / 2 * c * gc
             + (inp.kerb_depth + inp.slab_thickness) * inp.kerb_width * gc)
     log.add(S, "Kerb, railing and cantilever per side", "g_{side}", side, "kN/m")
     mid = inp.overall_width - 2 * (inp.kerb_width + c)
@@ -307,20 +463,48 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
                  r"b_{eff} = b_w + \sum \min(0.2 b_i + 0.1 l_0,\ 0.2 l_0,\ b_i)",
                  C.ref("flange"))
     Df = inp.slab_thickness * 1000
-    # 0.36 fck bf xu (d - 0.42 xu) = Mu
-    a2, b2, c2 = 0.36 * inp.fck * bf * 0.42, -0.36 * inp.fck * bf * d, Mu * 1e6
-    if b2 * b2 - 4 * a2 * c2 < 0:
-        raise ValueError(f"The main girder ({D:.0f} mm deep) is too shallow for its bending moment of "
-                         f"{Mu:.0f} kN·m. Increase the girder depth.")
-    xu = log.add(S, "Neutral axis depth", "x_u",
-                 (-b2 - math.sqrt(b2 * b2 - 4 * a2 * c2)) / (2 * a2), "mm",
-                 r"M_u = 0.36 f_{ck} b_{eff} x_u (d - 0.42 x_u)")
-    if xu > Df:
-        log.warn("Girder: neutral axis falls in the web; flanged-section formula not in v1.")
+    bw = inp.girder_width * 1000
+    xumax = irc.xu_max_ratio(inp.fyk) * d
+    fck, fy = inp.fck, inp.fyk
+    M_flange = 0.36 * fck * bf * Df * (d - 0.42 * Df) / 1e6     # capacity with the neutral axis at the flange bottom
+    if Mu <= M_flange:
+        # 0.36 fck bf xu (d - 0.42 xu) = Mu: neutral axis in the flange, rectangular section of width b_eff
+        a2, b2, c2 = 0.36 * fck * bf * 0.42, -0.36 * fck * bf * d, Mu * 1e6
+        xu = log.add(S, "Neutral axis depth", "x_u",
+                     (-b2 - math.sqrt(b2 * b2 - 4 * a2 * c2)) / (2 * a2), "mm",
+                     r"M_u = 0.36 f_{ck} b_{eff} x_u (d - 0.42 x_u)", C.ref("is456_flexure"),
+                     f"x_u ≤ D_f = {Df:.0f} mm: the stress block lies in the flange")
+        Ast_b = irc.ast_singly(Mu, bf, d, fck, fy)
+        flanged = False
+    else:
+        def yf_of(x):
+            return Df if Df / d <= 0.2 else min(0.15 * x + 0.65 * Df, Df)
+
+        def moment(x):
+            y = yf_of(x)
+            return (0.36 * fck * bw * x * (d - 0.42 * x) + 0.45 * fck * (bf - bw) * y * (d - y / 2)) / 1e6
+        if moment(xumax) < Mu:
+            raise ValueError(f"The main girder ({D:.0f} mm deep) is too shallow for its bending moment of "
+                             f"{Mu:.0f} kN·m (limit {moment(xumax):.0f} kN·m without compression steel). "
+                             "Increase the girder depth or width.")
+        lo, hi = Df, xumax
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if moment(mid) < Mu else (lo, mid)
+        xw = (lo + hi) / 2
+        xu = log.add(S, "Neutral axis depth (in the web)", "x_u", xw, "mm",
+                     r"M_u = 0.36 f_{ck} b_w x_u (d - 0.42 x_u) + 0.45 f_{ck} (b_{eff} - b_w) y_f (d - y_f/2)",
+                     C.ref("flanged"), f"x_u > D_f = {Df:.0f} mm: flanged section; y_f = {yf_of(xw):.0f} mm")
+        Ast_b = (0.36 * fck * bw * xu + 0.45 * fck * (bf - bw) * yf_of(xu)) / (0.87 * fy)
+        flanged = True
+    if xu > xumax:
+        raise ValueError(f"The main girder ({D:.0f} mm deep) is over-reinforced (x_u = {xu:.0f} mm > "
+                         f"x_u,max = {xumax:.0f} mm). Increase the girder depth.")
     Ast = log.add(S, "Tension steel required", "A_{st}",
-                  max(irc.ast_singly(Mu, bf, d, inp.fck, inp.fyk),
-                      irc.as_min(inp.fck, inp.fyk, inp.girder_width * 1000, d)), "mm²",
-                  r"M_u = 0.87 f_y A_{st} d\,(1 - \tfrac{A_{st} f_y}{b d f_{ck}})", C.ref("is456_flexure"))
+                  max(Ast_b, irc.as_min(fck, fy, bw, d)), "mm²",
+                  (r"0.87 f_y A_{st} = 0.36 f_{ck} b_w x_u + 0.45 f_{ck}(b_{eff}-b_w) y_f" if flanged
+                   else r"M_u = 0.87 f_y A_{st} d\,(1 - \tfrac{A_{st} f_y}{b d f_{ck}})"),
+                  C.ref("flanged" if flanged else "is456_flexure") + "; minimum: " + C.ref("as_min"))
     ab = bar_area(inp.girder_bar_mm)
     nbar = math.ceil(Ast / ab)
     gap = max(inp.girder_bar_mm, 25.0)
@@ -335,8 +519,62 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     log.add(S, "Depth to steel centroid", "c_{eff}", centroid, "mm", "", "",
             f"Assumed {inp.girder_eff_cover_mm:.0f} mm")
 
+    Ac = bw * D + (bf - bw) * Df
+    log.add(S, "Maximum tension steel", "A_{s,max}", 0.025 * Ac, "mm²", r"A_{s,max} = 0.025 A_c", C.ref("as_max"))
+    if As_prov > 0.025 * Ac:
+        log.warn("Girder: tension steel exceeds 0.025 A_c (IRC 112:2020 Cl. 16.5.1.1).")
+
+    # --- Serviceability: stress, crack control, fatigue, deflection -------
+    gss = inp.gamma_surfacing_sls
+    ae = inp.Es_gpa / inp.Ec_gpa
+    da = D - centroid
+    # cracked elastic neutral axis of the T-section
+    x = (-ae * As_prov + math.sqrt((ae * As_prov) ** 2 + 2 * bf * ae * As_prov * da)) / bf
+    if x > Df:
+        A_, B_, C_ = bw / 2, (bf - bw) * Df + ae * As_prov, -((bf - bw) * Df * Df / 2 + ae * As_prov * da)
+        x = (-B_ + math.sqrt(B_ * B_ - 4 * A_ * C_)) / (2 * A_)
+        Icr = bf * x ** 3 / 3 - (bf - bw) * (x - Df) ** 3 / 3 + ae * As_prov * (da - x) ** 2
+    else:
+        Icr = bf * x ** 3 / 3 + ae * As_prov * (da - x) ** 2
+    log.add(S, "Neutral axis, cracked section (elastic)", "x_e", x, "mm", "", "", "Modular ratio E_s/E_c")
+    ML_g = ML_out if outer_governs else ML_in
+    M_qp = MD + (gss - 1) * MDw
+    sig_r = log.add(S, "Steel stress, rare combination", "\\sigma_{s,g}", ae * (M_qp + ML_g) * 1e6 * (da - x) / Icr, "N/mm²",
+                    r"\sigma_s = \alpha_e \frac{M (d - x_e)}{I_{cr}}", C.ref("steel_stress"),
+                    f"M = M_D + {gss - 1:g} M_D,wc + M_L = {M_qp + ML_g:.0f} kN·m")
+    sig_q = log.add(S, "Steel stress, quasi-permanent", "\\sigma_{s,qp,g}", ae * M_qp * 1e6 * (da - x) / Icr, "N/mm²",
+                    "", C.ref("sls_use"))
+    dmax, smax_c = irc.crack_limits(sig_q)
+    log.add(S, "Max bar diameter for w_k = 0.3 mm", "\\phi_{max,g}", dmax, "mm", "", C.ref("crack_tables"))
+    pitch = inp.girder_bar_mm + gap
+    log.add(S, "Max bar spacing for w_k = 0.3 mm", "s_{max,g}", smax_c, "mm", "", C.ref("crack_tables"),
+            f"Bars provided at {pitch:.0f} mm c/c")
+    if sig_r > 0.8 * inp.fyk:
+        log.warn("Girder: steel stress under the rare combination exceeds 0.8 f_yk.")
+    if inp.girder_bar_mm > dmax or pitch > smax_c:
+        log.warn("Girder: crack control limits not met.")
+    fat_ok = sig_r < 300
+    log.add(S, "Fatigue: stress below 300 MPa?", "\\sigma_{s,g} < 300", 1.0 if fat_ok else 0.0, "", "",
+            C.ref("fatigue"), "Fatigue verification is not needed." if fat_ok else
+            "Stress is 300 MPa or more: a fatigue verification is required (not done by this tool).")
+    if not fat_ok:
+        log.warn("Girder: steel stress under the rare combination is 300 MPa or more; "
+                 "IRC 112:2020 Cl. 5.3.2.5 requires a fatigue verification, which this tool does not do.")
+    # live load deflection, frequent combination (0.75 LL), 0.7 of the uncracked inertia
+    yb = (bw * D * D / 2 + (bf - bw) * Df * (D - Df / 2)) / Ac          # centroid from the bottom
+    Ig = bw * D ** 3 / 12 + bw * D * (D / 2 - yb) ** 2 + (bf - bw) * Df ** 3 / 12 + (bf - bw) * Df * (D - Df / 2 - yb) ** 2
+    Ieff = 0.7 * Ig
+    log.add(S, "Moment of inertia for deflection", "I_{eff}", Ieff / 1e12, "m⁴", r"I_{eff} = 0.7\,I_{gross}",
+            C.ref("deflection"))
+    dfl = 0.75 * gD["Do"][0] / (inp.Ec_gpa * 1e6 * Ieff / 1e12) * 1000
+    log.add(S, "Live load deflection, outer girder", "\\delta_{LL}", dfl, "mm",
+            r"\delta = 0.75 \sum (1+I) P_k \frac{a_k(3L^2 - 4a_k^2)}{48 E I}\,\eta_A", C.ref("frequent") + "; " + C.ref("deflection"),
+            f"Governed by {gD['combo'].name}")
+    dlim = log.add(S, "Deflection limit", "\\delta_{lim}", inp.span * 1000 / 800, "mm", r"L/800", C.ref("deflection"))
+    if dfl > dlim:
+        log.warn(f"Girder: live load deflection {dfl:.1f} mm exceeds span/800 = {dlim:.1f} mm.")
+
     # --- Shear -------------------------------------------------------------
-    bw = inp.girder_width * 1000
     vr = irc.vrdc(inp.fck, bw, d, As_prov)
     VRdc = log.add(S, "Shear resistance without links", "V_{Rd,c}", vr["VRdc"], "kN",
                    r"V_{Rd,c} = 0.12\,k\,(80\rho_1 f_{ck})^{0.33} b_w d", C.ref("vrdc"))
@@ -358,10 +596,12 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
 
     return {"Mu_out": Mu_out, "Mu_in": Mu_in, "Vu_out": Vu_out, "Vu_in": Vu_in,
             "MD": MD, "VD": VD, "ML_out": ML_out, "ML_in": ML_in, "VL_out": VL_out, "VL_in": VL_in,
-            "fac_out": fac[0], "fac_in": inner_fac, "w": w, "P_cg": P_cg, "cg_positions": [p[1] for p in pts],
+            "fac_out": fac_aa[0], "fac_in": max(fac_aa[1:-1]), "cases": cases, "gov_M": gM, "gov_D": gD, "vdata": vdata, "w": w, "P_cg": P_cg, "cg_positions": [p[1] for p in pts],
             "d": d, "bf": bf, "xu": xu, "Ast": Ast, "nbar": nbar, "rows": rows, "per_row": per_row,
             "As_prov": As_prov, "VRdc": VRdc, "s_links": sh["s_prov"], "tracks": tracks,
-            "centroid": centroid}
+            "centroid": centroid, "flanged": flanged, "sigma_rare": sig_r, "sigma_qp": sig_q,
+            "phi_max": dmax, "s_crack": smax_c, "pitch": pitch, "fatigue_ok": fat_ok, "deflection": dfl,
+            "deflection_limit": dlim, "As_max": 0.025 * Ac}
 
 
 # ===================================================== 3. Cross girders =====
@@ -383,29 +623,52 @@ def design_cross_girders(inp: BridgeInput, log: CalcLog) -> dict:
     fwc = log.add(S, "Share of the DL that is surfacing", "f_{wc}", (g_wc * s / 2) / w, "-",
                   r"f_{wc} = \frac{g_{wc} s/2}{w_{cg}}")
 
-    lt = AA["track_length"]
-    P = log.add(S, "Track load on cross girder", "P",
-                AA["total_load"] / 2 * (1 - (lt / 2) / (2 * a)), "kN",
-                r"P = W_1\left(1 - \frac{1.8/2}{a}\right)", "",
-                "Track centred on the cross girder; panels simply supported")
     # IRC 6:2017 Cl. 208.5 Note: impact uses the effective span of the member itself
     L_imp = span if inp.cross_girder_impact_own_span else inp.span
-    imp = log.add(S, "Impact factor (cross girder)", "I_c", irc.impact_tracked(L_imp), "-", "",
-                  C.ref("impact_aa") + "; " + C.ref("impact_span"),
-                  f"Span used: {L_imp:g} m (" + ("the cross girder's own span" if inp.cross_girder_impact_own_span
-                                               else "the bridge span, as in the textbook") + ")")
-    loads = [(P, xs[1] - AA["track_cc"] / 2), (P, xs[1] + AA["track_cc"] / 2)]
-    fac, e = courbon_factors(inp, [z for _, z in loads], [p for p, _ in loads])
-    Rl = [2 * P * f for f in fac]
-    best = 0.0
-    for _, zp in loads:
-        M = sum(R * (zp - x) for R, x in zip(Rl, xs) if x < zp) - sum(p * (zp - z) for p, z in loads if z < zp)
-        best = max(best, M)
-    ML = log.add(S, "LL moment incl. impact", "M_L", best * (1 + imp), "kN·m", "", "",
-                 "Tracks placed symmetrically about the middle girder")
-    z1 = loads[0][1] - xs[0]
-    MD = log.add(S, "DL moment at load point", "M_D", R_D * z1 - w * z1 ** 2 / 2, "kN·m")
-    VL = log.add(S, "LL shear incl. impact", "V_L", max(Rl) * (1 + imp), "kN")
+    log.add(S, "Span used for impact", "L_{imp}", L_imp, "m", "", C.ref("impact_span"),
+            "The cross girder's own span" if inp.cross_girder_impact_own_span else "The bridge span, as in the textbook")
+    sx2 = sum(x * x for x in xs)
+    combos = LL.combinations(inp.carriageway, tuple(inp.vehicles), inp.class_a)
+    cases = []
+    for c in combos:
+        q = {k: LL.cross_girder_load(LL.local_vehicle(k), a) * (1 + LL.local_vehicle(k).impact(L_imp))
+             for k in set(c.vehicles)}
+        bestM, bestV, gm = 0.0, 0.0, (None, (xs[0] + xs[1]) / 2)   # no sagging at all: report 0 at the first bay
+        for grp in LL.placements(c.vehicles, inp.carriageway, local=True):
+            loads = [(q[k] * f, y0 + yy) for k, (v, y0) in zip(c.vehicles, grp) for yy, _, f in v.lines]
+            R = LL.courbon(xs, loads)
+            for z in sorted({y for _, y in loads} | set(xs)):
+                M = sum(r * (z - x) for r, x in zip(R, xs) if x < z) - sum(p * (z - y) for p, y in loads if y < z)
+                if M > bestM:
+                    bestM, gm = M, (grp, z)
+            for x in xs:
+                for side in (-1e-6, 1e-6):
+                    z = x + side
+                    Vz = sum(r for r, xx in zip(R, xs) if xx < z) - sum(p for p, y in loads if y < z)
+                    bestV = max(bestV, abs(Vz))
+        cases.append({"combo": c, "M": bestM, "V": bestV, "gm": gm, "q": q})
+        log.add(S, f"LL moment incl. impact: {c.name}", f"M_L[{c.name}]", bestM, "kN·m",
+                r"M(z) = \sum_{x_i<z} R_i (z - x_i) - \sum_{y_k<z} Q_k (z - y_k)",
+                "Rigid cross girder, reactions by Courbon",
+                "; ".join(f"{LL.local_vehicle(k).name}: load per axle line {q[k]:.1f} kN incl. impact" for k in q))
+        log.add(S, f"LL shear incl. impact: {c.name}", f"V_L[{c.name}]", bestV, "kN")
+    g = max(cases, key=lambda c: c["M"])
+    gv = max(cases, key=lambda c: c["V"])
+    if len(g["combo"].vehicles) == 1 and LL.VEHICLES[g["combo"].vehicles[0]].kind == "tracked":
+        P = log.add(S, "Track load on cross girder", "P", g["q"][g["combo"].vehicles[0]] / (1 + LL.VEHICLES[g["combo"].vehicles[0]].impact(L_imp)) / 2, "kN",
+                    r"P = W_1\left(1 - \frac{l_t/2}{2a}\right)", "",
+                    "Track centred on the cross girder; panels simply supported")
+    else:
+        P = None
+    imp = log.add(S, "Impact factor (cross girder), governing", "I_c", LL.local_vehicle(g["combo"].vehicles[0]).impact(L_imp), "-",
+                  "", C.ref("impact_aa"))
+    ML = log.add(S, "LL moment incl. impact (governing)", "M_L", g["M"], "kN·m", "", "", f"Governed by {g['combo'].name}")
+    z1 = g["gm"][1] - xs[0]
+    zg = g["gm"][1]
+    MD = log.add(S, "DL moment at that point", "M_D",
+                 sum(R_D * (zg - x) for x in xs if x < zg) - w * z1 ** 2 / 2, "kN·m",
+                 r"M_D = \sum_{x_i<z} R_D (z - x_i) - \tfrac{w_{cg} z^2}{2}")
+    VL = log.add(S, "LL shear incl. impact (governing)", "V_L", gv["V"], "kN", "", "", f"Governed by {gv['combo'].name}")
     Mu = log.add(S, "ULS moment", "M_u", uls(inp, MD, fwc * MD, ML), "kN·m",
                  r"M_u = 1.35(1-f_{wc})M_D + \gamma_{sf} f_{wc} M_D + 1.5 M_L", F["clause"])
     Vu = log.add(S, "ULS shear", "V_u", uls(inp, R_D, fwc * R_D, VL), "kN")
@@ -421,4 +684,5 @@ def design_cross_girders(inp: BridgeInput, log: CalcLog) -> dict:
     log.add(S, "2-legged link spacing", "s_{v,cg}", sh.get("s_prov", float("nan")), "mm",
             "", C.ref("links") + "; " + C.ref("s_max"))
     return {"Mu": Mu, "Vu": Vu, "ML": ML, "MD": MD, "Ast": Ast, "nbar": nb,
-            "s_links": sh.get("s_prov"), "VRdc": vr["VRdc"], "w": w, "P": P}
+            "s_links": sh.get("s_prov"), "VRdc": vr["VRdc"], "w": w, "P": P, "cases": cases,
+            "z": zg, "gov": g, "gov_V": gv, "L_imp": L_imp, "R_D": R_D}

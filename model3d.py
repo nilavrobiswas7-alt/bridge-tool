@@ -296,6 +296,16 @@ def bar_schedule(inp, res):
             f"{inp.stirrup_legs}-legged, length approx.")
     ns = math.floor((L - 0.115) / (s["spacing"] / 1000)) + 1
     add("S1", "Deck slab: main bars (bottom)", s["bar"], ns, W - 0.08)
+    k = res.get("cantilever")
+    if k and k["ok_depth"]:
+        lc, sp = k["lc"], k["spacing"]
+        ntop = math.floor((L - 0.115) / (sp / 1000)) + 1
+        add("S3", "Top bars: cantilever and outer girders", s["bar"], 2 * ntop, lc + inp.girder_spacing / 2 + 0.3,
+            "both sides; from the deck edge to past the outer girder")
+        if n > 2:
+            nti = math.floor((L - 0.115) / (k["spacing_int"] / 1000)) + 1
+            add("S4", "Top bars over inner girders", s["bar"], nti * (n - 2), inp.girder_spacing * 0.6 + 0.3,
+                "about 0.3 of the panel each side of the girder (approx.)")
     nd = math.floor((W - 0.12) / (s["long_spacing"] / 1000)) + 1
     add("S2", "Deck slab: distribution bars", 10, nd, L - 0.08)
     ncg = round(L / inp.cross_girder_spacing) + 1
