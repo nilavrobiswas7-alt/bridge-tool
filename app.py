@@ -19,10 +19,12 @@ try:
     from bridgedesign import irc
     from bridgedesign.model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
     from bridgedesign import overview3d as OV
+    from bridgedesign import bbs_shapes as BBS
     from bridgedesign.designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
 except ImportError:
     from model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
     import overview3d as OV
+    import bbs_shapes as BBS
     from designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
     from inputs import BridgeInput, validate_scope
     from engine import run_design
@@ -501,14 +503,29 @@ with tabs["Detailing"]:
                f"{e_['avail']:.0f} mm straight available" + (f", so the bars are bent up with a {e_['leg']:.0f} mm leg." if e_["bend"] else "."))
     st.markdown("#### Bar bending schedule (whole superstructure)")
     sched = pd.DataFrame(dtl["schedule"])
-    st.dataframe(sched, hide_index=True, width="stretch",
-                 column_config={"Cutting length (m)": st.column_config.NumberColumn(format="%.3f"),
+    view = sched.drop(columns=["geom"]).copy()
+    view["Shape"] = [BBS.data_uri(g_) for g_ in sched["geom"]]
+    view.insert(4, "Bent", sched["Shape"])
+    st.dataframe(view, hide_index=True, width="stretch", row_height=70,
+                 column_config={"Shape": st.column_config.ImageColumn("Shape (mm, not to scale)", width="medium"),
+                                "Bent": None,
+                                "Cutting length (m)": st.column_config.NumberColumn(format="%.3f"),
                                 "Unit mass (kg/m)": st.column_config.NumberColumn(format="%.3f"),
-                                "Weight (kg)": st.column_config.NumberColumn(format="%.0f")})
-    st.caption("Cutting lengths include IS 2502 hook and bend allowances and laps where a bar is longer than the "
-               f"{used.stock_length_m:g} m stock length, rounded up to 25 mm (IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. "
-               "Stagger laps (not more than 50% at a section) away from mid-span (MoRTH Cl. 1606.1); couplers to IS 16172 may replace laps.")
-    st.download_button("Download bar bending schedule (CSV, opens in Excel)", sched.to_csv(index=False).encode("utf-8-sig"),
+                                "Weight (kg)": st.column_config.NumberColumn(format="%.0f"),
+                                "Lap (mm)": st.column_config.NumberColumn(format="%d"),
+                                "Note": st.column_config.TextColumn(width="large")})
+    st.caption("Shapes drawn as in IS 2502 / SP 34: not to scale, dimensions in mm; links have two 135° hooks. Cutting lengths "
+               "include IS 2502 hook and bend allowances, rounded up to 25 mm (IS 2502 Cl. 5.1.1); masses from IS 1786 Table 1. "
+               f"Bars longer than the {used.stock_length_m:g} m stock length are listed as their pieces (a, b, ...), lapped by l_s. "
+               "Alternate bars are placed end for end, so half the bars lap at one place and half at another, at least 1.3 l_s apart "
+               "(IRC 112 Cl. 15.2.5.1(1) and Fig. 15.4(b)); laps of bottom bars stay away from mid-span. Couplers to IS 16172 may replace laps.")
+    d1, d2 = st.columns(2)
+    d1.download_button("Download bar bending schedule (Excel, with bar shapes)",
+                       BBS.schedule_xlsx(dtl["schedule"], total=dtl["total_kg"], by_dia=dtl["by_dia"]),
+                       file_name="bar_bending_schedule.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    d2.download_button("Download bar bending schedule (CSV, no pictures)",
+                       sched.drop(columns=["geom"]).to_csv(index=False).encode("utf-8-sig"),
                        file_name="bar_bending_schedule.csv", mime="text/csv")
     steps_table("Detailing")
 

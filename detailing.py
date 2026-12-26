@@ -77,6 +77,47 @@ def laps_needed(length_m, stock_m, lap_m):
     return math.ceil((length_m - stock_m) / (stock_m - lap_m))
 
 
+def lap_plan(a, b, ls, stock):
+    """Lap centres for the two sets of alternate bars, A and B (any length unit).
+
+    IRC 112 Cl. 15.2.5.1(1): laps staggered and kept out of high-stress zones; Fig. 15.4(b): clear distance
+    between adjacent laps at least 0.3 ls, so lap centres at least 1.3 ls apart and never more than half the
+    bars lapped at one section. Set A uses full stock lengths from the left end and set B from the right end
+    (laps of bottom bars then sit away from mid-span); if that brings laps of the two sets too close, the
+    laps are spaced evenly with set B shifted 1.3 ls from set A."""
+    Lt = b - a
+    if Lt <= stock + 1e-9:
+        return [], []
+    p = stock - ls
+    m = math.ceil((Lt - stock) / p - 1e-9)
+    A = [a + stock - ls / 2 + k * p for k in range(m)]
+    B = sorted(a + b - c for c in A)
+    if all(abs(x - y) >= 1.3 * ls - 1e-9 for x in A for y in B):
+        return A, B
+    d = 1.3 * ls
+    n = m + 1
+    while n < 50:
+        seg = Lt / n
+        if seg + ls + d / 2 <= stock + 1e-9:
+            u = [a + k * seg for k in range(1, n)]
+            return [x - d / 2 for x in u], [x + d / 2 for x in u]
+        n += 1
+    return A, B
+
+
+def lap_pieces(a, b, ls, stock, phase):
+    """Pieces (start, end) of one bar from a to b; phase 0 = set A, 1 = set B (alternate bars)."""
+    centres = lap_plan(a, b, ls, stock)[phase % 2]
+    if not centres:
+        return [(a, b)]
+    out, start = [], a
+    for c in centres:
+        out.append((start, c + ls / 2))
+        start = c - ls / 2
+    out.append((start, b))
+    return out
+
+
 def detail(inp, res, log: CalcLog) -> dict:
     s, k, g, c = res["slab"], res["cantilever"], res["girders"], res["cross"]
     fck, fyk = inp.fck, inp.fyk
@@ -112,7 +153,7 @@ def detail(inp, res, log: CalcLog) -> dict:
         lbnet = max(lb, lbmin)                         # straight bar, As,req/As,prov taken as 1 (conservative)
         a1 = lap_alpha1(50)
         ls = max(lbnet * a1, 0.3 * a1 * lb, 15 * d, 200)
-        anc[name] = {"d": d, "lb": lb, "lbnet": lbnet, "ls": ls, "fav": fav}
+        anc[name] = {"d": d, "lb": lb, "lbnet": lbnet, "ls": ls, "fav": fav, "a1": a1}
         out["anchorage"].append({"Bar": name, "φ (mm)": d, "Bond": "favourable" if fav else "unfavourable (×1.43)",
                                  "l_b (mm)": lb, "l_b,net (mm)": lbnet, "Lap l_s (mm)": ls,
                                  "Mandrel (mm)": mandrel(d), "Hook / bend allowance (mm)": "{:.0f} / {:.0f}".format(*allowances(d))})
@@ -233,6 +274,50 @@ def detail(inp, res, log: CalcLog) -> dict:
     # top longitudinal (distribution) bars holding the top steel
     s_tl = min(2 * h, 250, 200)
 
+    # ------------------------------------------------ laps of girder bars ----
+    # Alternate bars (along a row and from row to row) take the two lap sets; check the share of the steel
+    # lapped at one section against the 50% used for alpha_1 (Cl. 15.2.5.1(2)); go to alpha_1 = 1.5 if more.
+    stock_mm = inp.stock_length_m * 1000
+    run_g = Lg * 1000 - 2 * end_c
+    to_sup = {r: True for r in range(keep_rows)}
+    for st in out["stages"]:
+        to_sup[st["row"] - 1] = st["to_support"]
+    ext_g = (leg + allowances(inp.girder_bar_mm)[1]) if bend else 0.0
+    worst = 0.0
+    for set_ in (0, 1):
+        lapped, present = 0, 0
+        cs = None
+        for r, nr in enumerate(row_sizes):
+            if to_sup.get(r):
+                dev = run_g + (2 * ext_g if r < keep_rows else 0)
+                pl = lap_plan(0, dev, anc["Girder bottom bars"]["ls"], stock_mm)[set_]
+                if pl:
+                    cs = cs if cs is not None else pl[0] - (ext_g if r < keep_rows else 0)
+                    lapped += sum(1 for q in range(nr) if (q + r) % 2 == set_)
+        if cs is None:
+            continue
+        x_sec = cs - inp.girder_end_projection * 1000 + end_c          # lap centre, from the bearing (mm)
+        for r, nr in enumerate(row_sizes):
+            st = next((t for t in out["stages"] if t["row"] == r + 1), None)
+            if st is None or st["to_support"] or st["x_cut"] <= x_sec <= L * 1000 - st["x_cut"]:
+                present += nr
+        worst = max(worst, 100 * lapped / present)
+    out["lap_pct"] = worst
+    if worst:
+        if worst > 50 + 1e-9:
+            a1_ = lap_alpha1(worst)
+            e_ = anc["Girder bottom bars"]
+            e_["ls"] = max(e_["lbnet"] * a1_, 0.3 * a1_ * e_["lb"], 15 * e_["d"], 200)
+            e_["a1"] = a1_
+            log.add(S, "Lap length: Girder bottom bars (more than 50% lapped)", "l_s[Girder bottom bars]", e_["ls"], "mm",
+                    r"l_s = \alpha_1 l_{b,net}", C.ref("laps"), f"α₁ = {a1_:g}: {worst:.0f}% of the bars lapped at one section")
+            for row_ in out["anchorage"]:
+                if row_["Bar"] == "Girder bottom bars":
+                    row_["Lap l_s (mm)"] = e_["ls"]
+        chk("Main girders", "Bottom bars lapped at one section (α₁ = 1.4 up to 50%)", worst, 50 if worst <= 50 else 100, "%",
+            C.ref("laps"), note="alternate bars placed end for end; laps at least 1.3 l_s apart (Fig. 15.4(b))"
+            + ("" if worst <= 50 else f"; more than 50% lapped, so l_s uses α₁ = {lap_alpha1(worst):g}"))
+
     # ------------------------------------------------ bar bending schedule --
     n = inp.n_girders
     W = inp.overall_width
@@ -240,20 +325,57 @@ def detail(inp, res, log: CalcLog) -> dict:
     stock = inp.stock_length_m
     rows_out = []
 
-    def add(mark, member, dia, no, length_mm, shape, note="", lap_name=None):
-        lap = anc[lap_name]["ls"] if lap_name else 0
-        nl = laps_needed(length_mm / 1000, stock, lap / 1000) if lap_name else 0
-        total_each = length_mm + nl * lap
-        cl = cut_length(total_each)
-        wt = mass(dia) * cl / 1000 * no
-        rows_out.append({"Mark": mark, "Member": member, "Bar (mm)": int(dia), "Shape": shape, "No.": int(no),
-                         "Cutting length (m)": cl / 1000, "Laps per bar": nl, "Total length (m)": round(cl / 1000 * no, 1),
-                         "Unit mass (kg/m)": mass(dia), "Weight (kg)": round(wt, 1), "Note": note})
+    def add(mark, member, dia, no, run_mm, shape, note="", lap_name=None, left=None, right=None, geom=None):
+        """One schedule entry. run_mm: straight length; left/right: (direction, leg_mm) for a bent end,
+        developed with the IS 2502 bend allowance. Bars longer than the stock length are cut into pieces
+        lapped by l_s, alternate bars lapped at different places (lap_plan); each piece gets its own row."""
+        _, Bd = allowances(dia)
+        lx = (left[1] + Bd) if left else 0
+        rx = (right[1] + Bd) if right else 0
+        dev = run_mm + lx + rx
+        ls = (lap_name if isinstance(lap_name, (int, float)) else anc[lap_name]["ls"]) if lap_name else 0
+        if geom is not None or not lap_name or dev <= stock * 1000 + 1e-6:
+            pieces = [(0.0, dev)]
+        else:
+            pieces = lap_pieces(0.0, dev, ls, stock * 1000, 0)
+        kinds = {}
+        for k_, (pa, pb) in enumerate(pieces):
+            lft = left if (k_ == 0 and left) else None
+            rgt = right if (k_ == len(pieces) - 1 and right) else None
+            straight = (pb - pa) - ((lx if lft else 0) + (rx if rgt else 0))
+            legs = sorted([lft, rgt], key=lambda e_: e_ is None)          # mirrored pieces are the same bar
+            if lft and rgt:
+                legs = [lft, rgt]
+            g_ = geom or {"type": "bar", "a": round(straight), "legs": [list(e_) if e_ else None for e_ in legs]}
+            cl = cut_length(pb - pa)
+            key_ = (cl, str(g_))
+            kinds.setdefault(key_, {"cl": cl, "geom": g_, "n": 0})
+            kinds[key_]["n"] += no
+        lapped = len(pieces) > 1
+        for k_, kd in enumerate(kinds.values()):
+            m_ = mark + (chr(ord("a") + k_) if len(kinds) > 1 else "")
+            g_ = kd["geom"]
+            if g_["type"] == "bar":
+                nl = sum(1 for e_ in g_["legs"] if e_)
+                shp = ("Straight" if nl == 0 else
+                       ("Bent up" if g_["legs"][0][0] == "up" else "Bent down") + (" both ends" if nl == 2 else " one end"))
+            else:
+                shp = shape
+            nt = note
+            if lapped:
+                A_, B_ = lap_plan(0.0, dev, ls, stock * 1000)
+                sep = min(abs(x - y) for x in A_ for y in B_)
+                nt = (note + "; " if note else "") + (f"piece {k_ + 1} of {len(kinds)}; lap {ls:.0f} mm; alternate bars "
+                                                       f"placed end for end, so laps are {sep / 1000:.2f} m apart (≥ 1.3 l_s)")
+            wt = mass(dia) * kd["cl"] / 1000 * kd["n"]
+            rows_out.append({"Mark": m_, "Member": member, "Bar (mm)": int(dia), "Shape": shp, "No.": int(kd["n"]),
+                             "Cutting length (m)": kd["cl"] / 1000, "Lap (mm)": int(round(ls)) if lapped else 0,
+                             "Total length (m)": round(kd["cl"] / 1000 * kd["n"], 1), "Unit mass (kg/m)": mass(dia),
+                             "Weight (kg)": round(wt, 1), "Note": nt, "geom": g_})
 
-    H_g, B_g = allowances(inp.girder_bar_mm)
-    end_extra = 2 * (leg + B_g) if bend else 0
-    add("G1", "Main girders: bottom bars to support", inp.girder_bar_mm, n_keep * n, Lg * 1000 - 2 * end_c + end_extra,
-        "L-bar, bent up at ends" if bend else "Straight", f"{keep_rows} bottom row(s)", "Girder bottom bars")
+    up = ("up", round(leg)) if bend else None
+    add("G1", "Main girders: bottom bars to support", inp.girder_bar_mm, n_keep * n, Lg * 1000 - 2 * end_c,
+        "", f"{keep_rows} bottom row(s)", "Girder bottom bars", left=up, right=up)
     for i, st in enumerate(out["stages"]):
         add(f"G{2 + i}", f"Main girders: row {st['row']} bars", inp.girder_bar_mm, st["bars"] * n, st["length"], "Straight",
             "runs to support" if st["to_support"] else f"stops {st['x_cut'] / 1000:.2f} m from each bearing", "Girder bottom bars")
@@ -266,12 +388,14 @@ def detail(inp, res, log: CalcLog) -> dict:
         nsets = math.floor((Lg * 1000 - 2 * end_c) / g["s_links"]) + 1
         Bh = D - 2 * inp.girder_clear_cover_mm - inp.stirrup_bar_mm
         outer = 2 * (A_in + Bh) + 24 * inp.stirrup_bar_mm                  # IS 2502 Table VIII, shape A
+        hk = max(10 * inp.stirrup_bar_mm, 75)
         add(f"G{gi + 2}", "Main girders: outer links", inp.stirrup_bar_mm, nsets * n, outer, "Closed link, 135° hooks",
-            f"{nsets} sets per girder at {g['s_links']:.0f} mm")
+            f"{nsets} sets per girder at {g['s_links']:.0f} mm", geom={"type": "link", "a": round(A_in), "b": round(Bh), "hook": hk})
         if legs >= 4:
             inner = 2 * (A_in / (legs - 1) * (legs - 3) + Bh) + 24 * inp.stirrup_bar_mm
             add(f"G{gi + 3}", "Main girders: inner links", inp.stirrup_bar_mm, nsets * n * (legs - 2) // 2, inner,
-                "Closed link, 135° hooks", f"{legs}-legged sets")
+                "Closed link, 135° hooks", f"{legs}-legged sets",
+                geom={"type": "link", "a": round(A_in / (legs - 1) * (legs - 3)), "b": round(Bh), "hook": hk})
     # slab
     cov = inp.slab_cover_mm
     Ls_long = L * 1000 + 2 * inp.girder_end_projection * 1000 - 2 * end_c
@@ -279,33 +403,39 @@ def detail(inp, res, log: CalcLog) -> dict:
     add("S1", "Deck slab: bottom transverse bars", inp.slab_bar_mm, n_tr, W * 1000 - 2 * cov, "Straight", f"@ {s['spacing']:.0f} mm",
         "Slab bars (bottom)")
     n_lb = math.floor((W * 1000 - 2 * cov) / s["long_spacing"]) + 1
-    add("S2", "Deck slab: bottom longitudinal bars", 10, n_lb, Ls_long, "Straight", f"@ {s['long_spacing']:.0f} mm", "Slab bars (bottom)")
+    ls10 = 25 * math.ceil(anc["Slab bars (bottom)"]["ls"] * 10 / inp.slab_bar_mm / 25)        # l_s scales with φ
+    out["ls_10"] = ls10
+    add("S2", "Deck slab: bottom longitudinal bars", 10, n_lb, Ls_long, "Straight", f"@ {s['long_spacing']:.0f} mm", ls10)
     if k["ok_depth"]:
         H_s, B_s = allowances(inp.slab_bar_mm)
         n_tc = math.floor((Lg * 1000 - 2 * end_c) / k["spacing"]) + 1
         Lc = (k["lc"] + inp.girder_width / 2) * 1000 + max(anc["Slab bars (top)"]["lbnet"], inp.girder_spacing * 300)
-        add("S3", "Cantilever: top bars", inp.slab_bar_mm, 2 * n_tc, Lc + B_s + 150, "L-bar, bent down at the edge",
-            f"@ {k['spacing']:.0f} mm, both sides; past the outer girder by the anchorage length")
+        add("S3", "Cantilever: top bars", inp.slab_bar_mm, 2 * n_tc, Lc, "",
+            f"@ {k['spacing']:.0f} mm, both sides; bent down at the edge, past the outer girder by the anchorage length",
+            "Slab bars (top)", left=("down", 150))
         if n > 2:
             n_ti = math.floor((Lg * 1000 - 2 * end_c) / k["spacing_int"]) + 1
             add("S4", "Deck slab: top bars over inner girders", inp.slab_bar_mm, n_ti * (n - 2),
                 inp.girder_spacing * 600 + inp.girder_width * 1000, "Straight",
                 f"@ {k['spacing_int']:.0f} mm, 0.3 of the panel each side of the girder")
     n_tl = math.floor((W * 1000 - 2 * cov) / s_tl) + 1
-    add("S5", "Deck slab: top longitudinal bars", 10, n_tl, Ls_long, "Straight", f"@ {s_tl:.0f} mm, hold the top bars", "Slab bars (top)")
+    add("S5", "Deck slab: top longitudinal bars", 10, n_tl, Ls_long, "Straight", f"@ {s_tl:.0f} mm, hold the top bars", ls10)
     # cross girders
     if c.get("nbar"):
         Lcg = ((n - 1) * inp.girder_spacing + inp.girder_width) * 1000 - 2 * end_c
         H_c, B_c = allowances(inp.cross_girder_bar_mm)
-        add("C1", "Cross girders: bottom bars", inp.cross_girder_bar_mm, c["nbar"] * ncg, Lcg + 2 * (B_c + 12 * inp.cross_girder_bar_mm),
-            "U-ends into outer girders", f"{ncg} cross girders", "Cross girder bars")
-        add("C2", "Cross girders: top bars", inp.cross_girder_bar_mm, c["nbar"] * ncg, Lcg + 2 * (B_c + 12 * inp.cross_girder_bar_mm),
-            "U-ends into outer girders", "", "Cross girder bars")
+        u_ = 12 * inp.cross_girder_bar_mm
+        add("C1", "Cross girders: bottom bars", inp.cross_girder_bar_mm, c["nbar"] * ncg, Lcg, "",
+            f"{ncg} cross girders; ends turned up into the outer girders", "Cross girder bars", left=("up", u_), right=("up", u_))
+        add("C2", "Cross girders: top bars", inp.cross_girder_bar_mm, c["nbar"] * ncg, Lcg, "",
+            "ends turned down into the outer girders", "Cross girder bars", left=("down", u_), right=("down", u_))
         if c.get("s_links") == c.get("s_links") and c.get("s_links"):
             Dc = inp.cross_girder_depth * 1000
             nl_c = math.floor(((n - 1) * inp.girder_spacing - inp.girder_width) * 1000 / c["s_links"]) + 1
             lk = 2 * (inp.cross_girder_width * 1000 - 2 * 40 - 10 + Dc - inp.slab_thickness * 1000 - 2 * 40 - 10) + 24 * 10
-            add("C3", "Cross girders: links", 10, nl_c * ncg, lk, "Closed link, 135° hooks", f"@ {c['s_links']:.0f} mm")
+            add("C3", "Cross girders: links", 10, nl_c * ncg, lk, "Closed link, 135° hooks", f"@ {c['s_links']:.0f} mm",
+                geom={"type": "link", "a": round(inp.cross_girder_width * 1000 - 2 * 40 - 10),
+                      "b": round(Dc - inp.slab_thickness * 1000 - 2 * 40 - 10), "hook": 100})
     out["schedule"] = rows_out
     tot = sum(r["Weight (kg)"] for r in rows_out)
     out["total_kg"] = tot

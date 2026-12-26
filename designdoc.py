@@ -19,15 +19,30 @@ try:
     from . import clauses as CL
     from . import liveload as LL
     from . import detailing as DTL
+    from . import bbs_shapes as BBS
     from .pigeaud import pigeaud
 except ImportError:
     import irc
     import clauses as CL
     import liveload as LL
     import detailing as DTL
+    import bbs_shapes as BBS
     from pigeaud import pigeaud
 
 AA = irc.CLASS_AA_TRACKED
+
+
+def _shape_cells(tb, schedule, col, width_cm):
+    """Replace the Shape column text of a bar schedule table with the bar sketches."""
+    from docx.shared import Cm
+    for i, row in enumerate(schedule, start=1):
+        if not row.get("geom"):
+            continue
+        cell = tb.rows[i].cells[col]
+        p = cell.paragraphs[0]
+        for r in list(p.runs):
+            r._r.getparent().remove(r._r)
+        p.add_run().add_picture(io.BytesIO(BBS.draw(row["geom"])), width=Cm(width_cm))
 
 ABBREVIATIONS = [
     ("RCC", "Reinforced cement concrete"), ("IRC", "Indian Roads Congress (publisher of the bridge codes)"),
@@ -886,8 +901,8 @@ def build_document(inp, res):
                rf"{num(fac)} \times {num(kf)} \times {num(a_['d'])}", a_["lbnet"], "mm", [(r"\eta", fac, "–"), ("k", kf, "–"), (r"\phi", a_["d"], "mm")],
                CL.ref("anchorage"), expect=(DT, f"l_{{b,net}}[{nm_}]"))
         b.step(f"Lap length: {nm_.lower()}", "Laps are staggered so that not more than half the bars are lapped at one section; α₁ = 1.4.", "l_s",
-               r"\alpha_1 l_{b,net} \ge \max(0.3\alpha_1 l_b, 15\phi, 200)", rf"1.4 \times {num(a_['lbnet'])}", a_["ls"], "mm",
-               [(r"\alpha_1", 1.4, "–"), ("l_{b,net}", a_["lbnet"], "mm")], CL.ref("laps"), expect=(DT, f"l_s[{nm_}]"))
+               r"\alpha_1 l_{b,net} \ge \max(0.3\alpha_1 l_b, 15\phi, 200)", rf"{num(a_.get('a1', 1.4))} \times {num(a_['lbnet'])}", a_["ls"], "mm",
+               [(r"\alpha_1", a_.get("a1", 1.4), "–"), ("l_{b,net}", a_["lbnet"], "mm")], CL.ref("laps"), expect=(DT, f"l_s[{nm_}]"))
     b.head("Spacing of bars and links")
     for c_ in dtl["checks"]:
         if c_["Check"].startswith(("Clear gap", "Bar size", "Clear distance", "Transverse spacing", "Link spacing (")):
@@ -1303,6 +1318,7 @@ def to_docx(doc):
         sp = w.add_paragraph()
         sp.paragraph_format.space_after = Pt(0)
         sp.paragraph_format.line_spacing = Pt(6)
+        return tb
 
     def eq(tex, unit=""):
         p = w.add_paragraph()
@@ -1391,10 +1407,11 @@ def to_docx(doc):
     dtl = doc["res"]["detailing"]
     w.add_heading("Bar bending schedule", 1).paragraph_format.page_break_before = True
     w.add_paragraph("Cutting lengths include IS 2502 hook and bend allowances and laps where bars exceed the stock length, rounded up to 25 mm. Masses from IS 1786 Table 1.")
-    table(["Mark", "Member", "Bar", "Shape", "No.", "Cut length (m)", "Laps", "Weight (kg)"],
-          [[r_["Mark"], r_["Member"] + (f" ({r_['Note']})" if r_["Note"] else ""), str(r_["Bar (mm)"]), r_["Shape"], str(r_["No."]), f"{r_['Cutting length (m)']:.3f}",
-            str(r_["Laps per bar"]), f"{r_['Weight (kg)']:.0f}"] for r_ in dtl["schedule"]]
-          + [["", "Total reinforcement", "", "", "", "", "", f"{dtl['total_kg']:.0f}"]], [1.2, 5.6, 1.0, 3.2, 1.1, 1.8, 1.0, 1.7], size=8.5)
+    tb_ = table(["Mark", "Member", "Bar", "Shape (mm)", "No.", "Cut length (m)", "Lap (mm)", "Weight (kg)"],
+                [[r_["Mark"], r_["Member"] + (f" ({r_['Note']})" if r_["Note"] else ""), str(r_["Bar (mm)"]), r_["Shape"], str(r_["No."]), f"{r_['Cutting length (m)']:.3f}",
+                  str(r_["Lap (mm)"] or "–"), f"{r_['Weight (kg)']:.0f}"] for r_ in dtl["schedule"]]
+                + [["", "Total reinforcement", "", "", "", "", "", f"{dtl['total_kg']:.0f}"]], [1.1, 5.0, 0.9, 4.0, 1.0, 1.7, 1.1, 1.6], size=8.5)
+    _shape_cells(tb_, dtl["schedule"], 3, 3.8)
     w.add_heading("Summary of checks", 1).paragraph_format.page_break_before = True
     table(["Element", "Check", "Result"], [[a, t_, "PASS" if ok else "FAIL"] for a, t_, ok, _ in doc["checks"]], [4.2, 10.2, 2.2])
     w.add_heading("What this design does not cover", 2)
@@ -1684,14 +1701,17 @@ def to_report_docx(doc):
     w.add_heading(f"{len(doc['parts']) + 3}  Bar bending schedule", 1).paragraph_format.page_break_before = True
     p = w.add_paragraph("Quantities for the whole superstructure. Cutting lengths include hook and bend allowances (IS 2502 Table II, with IRC 112 mandrel "
                         f"diameters) and laps where a bar is longer than the {num(inp.stock_length_m)} m stock length, rounded up to the next 25 mm "
-                        "(IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. Laps are staggered, not more than 50% at a section, away from mid-span "
-                        "(MoRTH Cl. 1606.1); couplers to IS 16172 may be used instead for 25 mm and larger bars.")
+                        "(IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. Bars longer than the stock length are listed as their pieces (a, b, ...). "
+                        "Alternate bars are placed end for end, so only half the bars are lapped at any section and adjacent laps are at least "
+                        "1.3 l_s apart (IRC 112 Cl. 15.2.5.1(1), Fig. 15.4(b)), away from mid-span for bottom bars (MoRTH Cl. 1606.1); "
+                        "couplers to IS 16172 may be used instead for 25 mm and larger bars.")
     p.runs[0].font.size = Pt(9)
-    BW = [1.1, 4.6, 1.2, 3.3, 1.1, 1.8, 1.1, 1.6, 1.6]
-    tb = table(["Mark", "Member", "Bar (mm)", "Shape", "No.", "Cutting length (m)", "Laps", "Unit mass (kg/m)", "Weight (kg)"], BW, size=8.5)
+    BW = [1.25, 4.15, 1.0, 4.1, 0.95, 1.6, 1.1, 1.45, 1.4]
+    tb = table(["Mark", "Member", "Bar (mm)", "Shape (mm, not to scale)", "No.", "Cutting length (m)", "Lap (mm)", "Unit mass (kg/m)", "Weight (kg)"], BW, size=8.5)
     for row in dtl["schedule"]:
         add_row(tb, [row["Mark"], [row["Member"], row["Note"]] if row["Note"] else row["Member"], str(row["Bar (mm)"]), row["Shape"], str(row["No."]),
-                     f"{row['Cutting length (m)']:.3f}", str(row["Laps per bar"]), f"{row['Unit mass (kg/m)']:.3f}", f"{row['Weight (kg)']:.0f}"], BW, size=8.5)
+                     f"{row['Cutting length (m)']:.3f}", str(row["Lap (mm)"] or "–"), f"{row['Unit mass (kg/m)']:.3f}", f"{row['Weight (kg)']:.0f}"], BW, size=8.5)
+    _shape_cells(tb, dtl["schedule"], 3, 3.9)
     for dia, wt in dtl["by_dia"].items():
         add_row(tb, ["", f"Total, {dia} mm bars", "", "", "", "", "", "", f"{wt:.0f}"], BW, size=8.5, fill="F2F4F7")
     add_row(tb, ["", {"t": "Total reinforcement", "b": True}, "", "", "", "", "", "", {"t": f"{dtl['total_kg']:.0f}", "b": True}], BW, size=8.5, fill="DCE3EC")

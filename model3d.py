@@ -181,20 +181,9 @@ class Bars:
 
 
 def _laps(a, b, ls, stock, phase):
-    """Split a straight run a..b (m) into stock-length bars overlapping by ls, laps staggered by phase."""
-    Ltot = b - a
-    if Ltot <= stock + 1e-9:
-        return [(a, b)]
-    n = int(math.ceil((Ltot - stock) / (stock - ls))) + 1
-    seg = Ltot / n
-    shift = (0.15 if phase else -0.15) * seg
-    cuts = [a + k * seg + shift for k in range(1, n)]
-    pieces, start = [], a
-    for cpos in cuts:
-        pieces.append((start, cpos + ls / 2))
-        start = cpos - ls / 2
-    pieces.append((start, b))
-    return pieces
+    """Pieces of one bar a..b (m), lapped by ls where longer than the stock length. phase 0/1 picks the lap set
+    for alternate bars (detailing.lap_plan: laps of neighbouring bars at least 1.3 ls apart, IRC 112 Fig. 15.4)."""
+    return DT.lap_pieces(a, b, ls, stock, int(phase) % 2)
 
 
 def _hooked_loop(c0, c1, a, h, hook, plane="yz"):
@@ -339,16 +328,19 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
                 z = cov + phv + phi / 2 + r * (phi + gap)
                 st = stop.get(row_no)
                 a_, b_ = (xa, xb) if (st is None or st["to_support"]) else (st["x_cut"] * mm, L - st["x_cut"] * mm)
+                ext = (leg + DT.allowances(inp.girder_bar_mm)[1] * mm) if (st is None and leg > 0) else 0.0
                 for q in range(n):
                     yy = y - avail / 2 + (avail * q / (n - 1) if n > 1 else avail / 2)
-                    for pi_, (sa, sb) in enumerate(_laps(a_, b_, ls_g, stock, q % 2)):
+                    # pieces on the developed length (legs included), as in the bar bending schedule;
+                    # alternate bars (along the row and between rows) take the other lap set
+                    for pi_, (sa, sb) in enumerate(_laps(a_ - ext, b_ + ext, ls_g, stock, (q + r) % 2)):
                         dy = (phi * 1.05 if pi_ % 2 else 0) * (1 if q < n / 2 else -1)   # lapped bar beside its partner
-                        pts = [(sa, yy + dy, z), (sb, yy + dy, z)]
-                        if st is None and leg > 0:                                        # bent-up ends of bars to support
-                            if sa <= a_ + 1e-6:
-                                pts = [(sa, yy + dy, z + leg)] + pts
-                            if sb >= b_ - 1e-6:
-                                pts = pts + [(sb, yy + dy, z + leg)]
+                        pts = [(max(sa, a_), yy + dy, z), (min(sb, b_), yy + dy, z)]
+                        if ext > 0:                                                       # bent-up ends of bars to support
+                            if sa <= a_ - ext + 1e-6:
+                                pts = [(a_, yy + dy, z + leg)] + pts
+                            if sb >= b_ + ext - 1e-6:
+                                pts = pts + [(b_, yy + dy, z + leg)]
                         pts = cut_seg(pts)
                         if pts:
                             bars.add(pts, inp.girder_bar_mm)
@@ -414,6 +406,7 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
     sb_ = inp.slab_bar_mm * mm
     scov = inp.slab_cover_mm * mm
     ls_s = dtl["anc"]["Slab bars (bottom)"]["ls"] * mm
+    ls10 = dtl.get("ls_10", 550) * mm
     z_b1 = D - t + scov + sb_ / 2
     z_b2 = z_b1 + sb_ / 2 + 0.005 + 0.005
     z_t1 = D - scov - sb_ / 2
@@ -422,15 +415,18 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
 
     if "Deck slab bottom bars" in layers:
         bars = Bars()
-        x = xa + 0.05
+        x, cnt = xa + 0.05, 0
         while x <= xb - 0.05 + 1e-9:
+            cnt += 1
             if X0 <= x <= X1:
-                for pi_, (pa, pb) in enumerate(_laps(ya_, yb_, ls_s, stock, int(x / (s["spacing"] * mm)) % 2)):
+                for pi_, (pa, pb) in enumerate(_laps(ya_, yb_, ls_s, stock, cnt % 2)):
                     bars.add([(x + (0.018 if pi_ % 2 else 0), pa, z_b1), (x + (0.018 if pi_ % 2 else 0), pb, z_b1)], inp.slab_bar_mm)
             x += s["spacing"] * mm
         y = ya_ + 0.03
+        cnt_l = 0
         while y <= yb_ - 0.03 + 1e-9:
-            for pi_, (pa, pb) in enumerate(_laps(xa, xb, 0.6, stock, int(y * 10) % 2)):
+            cnt_l += 1
+            for pi_, (pa, pb) in enumerate(_laps(xa, xb, ls10, stock, cnt_l % 2)):
                 pts = [(pa, y + (0.012 if pi_ % 2 else 0), z_b2), (pb, y + (0.012 if pi_ % 2 else 0), z_b2)]
                 pts = cut_seg(pts)
                 if pts:
@@ -464,8 +460,10 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
                 x += k_["spacing_int"] * mm
         s_tl = min(2 * t * 1000, 200) * mm
         y = ya_ + 0.05
+        cnt_l = 0
         while y <= yb_ - 0.05 + 1e-9:
-            for pi_, (pa, pb) in enumerate(_laps(xa, xb, 0.6, stock, int(y * 10) % 2)):
+            cnt_l += 1
+            for pi_, (pa, pb) in enumerate(_laps(xa, xb, ls10, stock, cnt_l % 2)):
                 pts = [(pa, y + (0.012 if pi_ % 2 else 0), z_t2), (pb, y + (0.012 if pi_ % 2 else 0), z_t2)]
                 pts = cut_seg(pts)
                 if pts:
