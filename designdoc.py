@@ -32,18 +32,6 @@ except ImportError:
 AA = irc.CLASS_AA_TRACKED
 
 
-def _shape_cells(tb, schedule, col, width_cm):
-    """Replace the Shape column text of a bar schedule table with the bar sketches."""
-    from docx.shared import Cm
-    for i, row in enumerate(schedule, start=1):
-        if not row.get("geom"):
-            continue
-        cell = tb.rows[i].cells[col]
-        p = cell.paragraphs[0]
-        for r in list(p.runs):
-            r._r.getparent().remove(r._r)
-        p.add_run().add_picture(io.BytesIO(BBS.draw(row["geom"])), width=Cm(width_cm))
-
 ABBREVIATIONS = [
     ("RCC", "Reinforced cement concrete"), ("IRC", "Indian Roads Congress (publisher of the bridge codes)"),
     ("IRC 6:2017", "Code for loads on road bridges (Section II, Loads and load combinations)"), ("IRC 112:2020", "Code of practice for concrete road bridges"),
@@ -1407,11 +1395,21 @@ def to_docx(doc):
     dtl = doc["res"]["detailing"]
     w.add_heading("Bar bending schedule", 1).paragraph_format.page_break_before = True
     w.add_paragraph("Cutting lengths include IS 2502 hook and bend allowances and laps where bars exceed the stock length, rounded up to 25 mm. Masses from IS 1786 Table 1.")
-    tb_ = table(["Mark", "Member", "Bar", "Shape (mm)", "No.", "Cut length (m)", "Lap (mm)", "Weight (kg)"],
-                [[r_["Mark"], r_["Member"] + (f" ({r_['Note']})" if r_["Note"] else ""), str(r_["Bar (mm)"]), r_["Shape"], str(r_["No."]), f"{r_['Cutting length (m)']:.3f}",
-                  str(r_["Lap (mm)"] or "–"), f"{r_['Weight (kg)']:.0f}"] for r_ in dtl["schedule"]]
-                + [["", "Total reinforcement", "", "", "", "", "", f"{dtl['total_kg']:.0f}"]], [1.1, 5.0, 0.9, 4.0, 1.0, 1.7, 1.1, 1.6], size=8.5)
-    _shape_cells(tb_, dtl["schedule"], 3, 3.8)
+    rows_, lay_ = [], []
+    for bsec in dtl["sections"]:
+        rows_.append([""] * 10)
+        lay_.append(("head", f"{bsec['name'].upper()}   ({len(bsec['rows'])} bar marks)"))
+        for r_ in bsec["rows"]:
+            rows_.append([str(r_["Sl. No."]), r_["Mark"], r_["Member"] + (f" ({r_['Note']})" if r_["Note"] else ""), str(r_["Bar (mm)"]), r_["Shape"], str(r_["Spacing (mm)"] or "–"), str(r_["No."]),
+                          f"{r_['Cutting length (m)']:.3f}", str(r_["Lap (mm)"] or "–"), f"{r_['Weight (kg)']:.0f}"])
+            lay_.append(("bar", r_["geom"]))
+        rows_.append(["", "", f"Subtotal, {bsec['name'].lower()}", "", BBS.dia_text(bsec["by_dia"]), "", "", "", "", f"{bsec['kg']:.0f}"])
+        lay_.append(("sub", None))
+    rows_.append(["", "", "Total reinforcement", "", "", "", "", "", "", f"{dtl['total_kg']:.0f}"])
+    lay_.append(("sub", None))
+    tb_ = table(["Sl. No.", "Mark", "Member", "Bar", "Shape (mm)", "Spacing (mm)", "No.", "Cut length (m)", "Lap (mm)", "Weight (kg)"], rows_,
+                [0.85, 1.05, 3.7, 0.9, 3.5, 1.65, 0.95, 1.4, 1.1, 1.5], size=8.5)
+    BBS.style_word_table(tb_, lay_, 4, 3.1)
     w.add_heading("Summary of checks", 1).paragraph_format.page_break_before = True
     table(["Element", "Check", "Result"], [[a, t_, "PASS" if ok else "FAIL"] for a, t_, ok, _ in doc["checks"]], [4.2, 10.2, 2.2])
     w.add_heading("What this design does not cover", 2)
@@ -1706,15 +1704,23 @@ def to_report_docx(doc):
                         "1.3 l_s apart (IRC 112 Cl. 15.2.5.1(1), Fig. 15.4(b)), away from mid-span for bottom bars (MoRTH Cl. 1606.1); "
                         "couplers to IS 16172 may be used instead for 25 mm and larger bars.")
     p.runs[0].font.size = Pt(9)
-    BW = [1.25, 4.15, 1.0, 4.1, 0.95, 1.6, 1.1, 1.45, 1.4]
-    tb = table(["Mark", "Member", "Bar (mm)", "Shape (mm, not to scale)", "No.", "Cutting length (m)", "Lap (mm)", "Unit mass (kg/m)", "Weight (kg)"], BW, size=8.5)
-    for row in dtl["schedule"]:
-        add_row(tb, [row["Mark"], [row["Member"], row["Note"]] if row["Note"] else row["Member"], str(row["Bar (mm)"]), row["Shape"], str(row["No."]),
-                     f"{row['Cutting length (m)']:.3f}", str(row["Lap (mm)"] or "–"), f"{row['Unit mass (kg/m)']:.3f}", f"{row['Weight (kg)']:.0f}"], BW, size=8.5)
-    _shape_cells(tb, dtl["schedule"], 3, 3.9)
+    BW = [0.85, 1.05, 3.25, 1.1, 3.4, 1.65, 0.95, 1.4, 1.1, 1.3, 1.4]
+    tb = table(["Sl. No.", "Mark", "Member", "Bar (mm)", "Shape (mm, not to scale)", "Spacing (mm)", "No.", "Cut length (m)", "Lap (mm)", "Unit mass (kg/m)", "Weight (kg)"], BW, size=8.5)
+    lay = []
+    for bsec in dtl["sections"]:
+        add_row(tb, [""] * 11, BW, size=8.5)
+        lay.append(("head", f"{bsec['name'].upper()}   ({len(bsec['rows'])} bar marks)"))
+        for row in bsec["rows"]:
+            add_row(tb, [str(row["Sl. No."]), row["Mark"], [row["Member"], row["Note"]] if row["Note"] else row["Member"], str(row["Bar (mm)"]), row["Shape"], str(row["Spacing (mm)"] or "–"), str(row["No."]),
+                         f"{row['Cutting length (m)']:.3f}", str(row["Lap (mm)"] or "–"), f"{row['Unit mass (kg/m)']:.3f}", f"{row['Weight (kg)']:.0f}"], BW, size=8.5)
+            lay.append(("bar", row["geom"]))
+        add_row(tb, ["", "", {"t": f"Subtotal, {bsec['name'].lower()}", "b": True}, "", BBS.dia_text(bsec["by_dia"]), "", "", "", "", "",
+                     {"t": f"{bsec['kg']:.0f}", "b": True}], BW, size=8.5)
+        lay.append(("sub", None))
+    BBS.style_word_table(tb, lay, 4, 3.0)
     for dia, wt in dtl["by_dia"].items():
-        add_row(tb, ["", f"Total, {dia} mm bars", "", "", "", "", "", "", f"{wt:.0f}"], BW, size=8.5, fill="F2F4F7")
-    add_row(tb, ["", {"t": "Total reinforcement", "b": True}, "", "", "", "", "", "", {"t": f"{dtl['total_kg']:.0f}", "b": True}], BW, size=8.5, fill="DCE3EC")
+        add_row(tb, ["", "", f"Total, {dia} mm bars", "", "", "", "", "", "", "", f"{wt:.0f}"], BW, size=8.5, fill="F2F4F7")
+    add_row(tb, ["", "", {"t": "Total reinforcement", "b": True}, "", "", "", "", "", "", "", {"t": f"{dtl['total_kg']:.0f}", "b": True}], BW, size=8.5, fill="DCE3EC")
     p = w.add_paragraph(f"Steel: {dtl['total_kg'] / 1000:.2f} t, about {dtl['kg_per_m2']:.0f} kg per m² of deck. Wastage, chairs, spacers and binding wire are not included.")
     p.runs[0].font.size = Pt(9)
 

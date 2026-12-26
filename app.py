@@ -503,29 +503,33 @@ with tabs["Detailing"]:
                f"{e_['avail']:.0f} mm straight available" + (f", so the bars are bent up with a {e_['leg']:.0f} mm leg." if e_["bend"] else "."))
     st.markdown("#### Bar bending schedule (whole superstructure)")
     sched = pd.DataFrame(dtl["schedule"])
-    view = sched.drop(columns=["geom"]).copy()
-    view["Shape"] = [BBS.data_uri(g_) for g_ in sched["geom"]]
-    view.insert(4, "Bent", sched["Shape"])
-    st.dataframe(view, hide_index=True, width="stretch", row_height=70,
-                 column_config={"Shape": st.column_config.ImageColumn("Shape (mm, not to scale)", width="medium"),
-                                "Bent": None,
-                                "Cutting length (m)": st.column_config.NumberColumn(format="%.3f"),
-                                "Unit mass (kg/m)": st.column_config.NumberColumn(format="%.3f"),
-                                "Weight (kg)": st.column_config.NumberColumn(format="%.0f"),
-                                "Lap (mm)": st.column_config.NumberColumn(format="%d"),
-                                "Note": st.column_config.TextColumn(width="large")})
-    st.caption("Shapes drawn as in IS 2502 / SP 34: not to scale, dimensions in mm; links have two 135° hooks. Cutting lengths "
+    sched["Spacing (mm)"] = sched["Spacing (mm)"].astype("Int64")
+    cfg = {"Shape": st.column_config.ImageColumn("Shape (mm, not to scale)", width="medium"),
+           "Cutting length (m)": st.column_config.NumberColumn(format="%.3f"),
+           "Unit mass (kg/m)": st.column_config.NumberColumn(format="%.3f"),
+           "Weight (kg)": st.column_config.NumberColumn(format="%.0f"),
+           "Lap (mm)": st.column_config.NumberColumn(format="%d"),
+           "Sl. No.": st.column_config.NumberColumn(width="small"),
+           "Note": st.column_config.TextColumn(width="large")}
+    for sec in dtl["sections"]:
+        st.markdown(f"##### {sec['name']}: {sec['kg'] / 1000:.2f} t of steel")
+        sv = pd.DataFrame(sec["rows"]).drop(columns=["geom", "Section"])
+        sv["Spacing (mm)"] = [str(v) if v else "–" for v in (r_["Spacing (mm)"] for r_ in sec["rows"])]
+        sv["Shape"] = [BBS.data_uri(r_["geom"]) for r_ in sec["rows"]]
+        st.dataframe(sv, hide_index=True, width="stretch", row_height=70, column_config=cfg)
+        st.caption("By bar size: " + BBS.dia_text(sec["by_dia"]))
+    st.caption("Spacing is centre to centre; – means the bars are placed by number, not at a spacing. Shapes drawn as in IS 2502 / SP 34: not to scale, dimensions in mm; links have two 135° hooks. Cutting lengths "
                "include IS 2502 hook and bend allowances, rounded up to 25 mm (IS 2502 Cl. 5.1.1); masses from IS 1786 Table 1. "
                f"Bars longer than the {used.stock_length_m:g} m stock length are listed as their pieces (a, b, ...), lapped by l_s. "
                "Alternate bars are placed end for end, so half the bars lap at one place and half at another, at least 1.3 l_s apart "
                "(IRC 112 Cl. 15.2.5.1(1) and Fig. 15.4(b)); laps of bottom bars stay away from mid-span. Couplers to IS 16172 may replace laps.")
     d1, d2 = st.columns(2)
     d1.download_button("Download bar bending schedule (Excel, with bar shapes)",
-                       BBS.schedule_xlsx(dtl["schedule"], total=dtl["total_kg"], by_dia=dtl["by_dia"]),
+                       BBS.schedule_xlsx(dtl["schedule"], total=dtl["total_kg"], by_dia=dtl["by_dia"], sections=dtl["sections"]),
                        file_name="bar_bending_schedule.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     d2.download_button("Download bar bending schedule (CSV, no pictures)",
-                       sched.drop(columns=["geom"]).to_csv(index=False).encode("utf-8-sig"),
+                       sched[["Sl. No.", "Section"] + [c_ for c_ in sched.columns if c_ not in ("geom", "Section", "Sl. No.")]].to_csv(index=False).encode("utf-8-sig"),
                        file_name="bar_bending_schedule.csv", mime="text/csv")
     steps_table("Detailing")
 

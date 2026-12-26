@@ -325,8 +325,8 @@ def detail(inp, res, log: CalcLog) -> dict:
     stock = inp.stock_length_m
     rows_out = []
 
-    def add(mark, member, dia, no, run_mm, shape, note="", lap_name=None, left=None, right=None, geom=None):
-        """One schedule entry. run_mm: straight length; left/right: (direction, leg_mm) for a bent end,
+    def add(mark, member, dia, no, run_mm, shape, note="", lap_name=None, left=None, right=None, geom=None, spacing=None):
+        """One schedule entry. spacing: centre to centre in mm, None for bars placed by number. run_mm: straight length; left/right: (direction, leg_mm) for a bent end,
         developed with the IS 2502 bend allowance. Bars longer than the stock length are cut into pieces
         lapped by l_s, alternate bars lapped at different places (lap_plan); each piece gets its own row."""
         _, Bd = allowances(dia)
@@ -368,7 +368,8 @@ def detail(inp, res, log: CalcLog) -> dict:
                 nt = (note + "; " if note else "") + (f"piece {k_ + 1} of {len(kinds)}; lap {ls:.0f} mm; alternate bars "
                                                        f"placed end for end, so laps are {sep / 1000:.2f} m apart (≥ 1.3 l_s)")
             wt = mass(dia) * kd["cl"] / 1000 * kd["n"]
-            rows_out.append({"Mark": m_, "Member": member, "Bar (mm)": int(dia), "Shape": shp, "No.": int(kd["n"]),
+            rows_out.append({"Mark": m_, "Member": member, "Bar (mm)": int(dia), "Shape": shp,
+                             "Spacing (mm)": int(spacing + 1e-6) if spacing else None, "No.": int(kd["n"]),
                              "Cutting length (m)": kd["cl"] / 1000, "Lap (mm)": int(round(ls)) if lapped else 0,
                              "Total length (m)": round(kd["cl"] / 1000 * kd["n"], 1), "Unit mass (kg/m)": mass(dia),
                              "Weight (kg)": round(wt, 1), "Note": nt, "geom": g_})
@@ -383,43 +384,43 @@ def detail(inp, res, log: CalcLog) -> dict:
     add(f"G{gi}", "Main girders: top (hanger) bars", 12, 2 * n, Lg * 1000 - 2 * end_c, "Straight", "hold the links", "Girder top / side bars")
     if side["needed"]:
         add(f"G{gi + 1}", "Main girders: side-face bars", side["dia"], 2 * side["n"] * n, Lg * 1000 - 2 * end_c, "Straight",
-            f"{side['n']} each face, ≤ 200 mm", "Girder top / side bars")
+            f"{side['n']} each face", "Girder top / side bars", spacing=side["spacing"])
     if g["s_links"] == g["s_links"]:
         nsets = math.floor((Lg * 1000 - 2 * end_c) / g["s_links"]) + 1
         Bh = D - 2 * inp.girder_clear_cover_mm - inp.stirrup_bar_mm
         outer = 2 * (A_in + Bh) + 24 * inp.stirrup_bar_mm                  # IS 2502 Table VIII, shape A
         hk = max(10 * inp.stirrup_bar_mm, 75)
         add(f"G{gi + 2}", "Main girders: outer links", inp.stirrup_bar_mm, nsets * n, outer, "Closed link, 135° hooks",
-            f"{nsets} sets per girder at {g['s_links']:.0f} mm", geom={"type": "link", "a": round(A_in), "b": round(Bh), "hook": hk})
+            f"{nsets} sets per girder", spacing=g["s_links"], geom={"type": "link", "a": round(A_in), "b": round(Bh), "hook": hk})
         if legs >= 4:
             inner = 2 * (A_in / (legs - 1) * (legs - 3) + Bh) + 24 * inp.stirrup_bar_mm
             add(f"G{gi + 3}", "Main girders: inner links", inp.stirrup_bar_mm, nsets * n * (legs - 2) // 2, inner,
-                "Closed link, 135° hooks", f"{legs}-legged sets",
+                "Closed link, 135° hooks", f"{legs}-legged sets", spacing=g["s_links"],
                 geom={"type": "link", "a": round(A_in / (legs - 1) * (legs - 3)), "b": round(Bh), "hook": hk})
     # slab
     cov = inp.slab_cover_mm
     Ls_long = L * 1000 + 2 * inp.girder_end_projection * 1000 - 2 * end_c
     n_tr = math.floor((Lg * 1000 - 2 * end_c) / s["spacing"]) + 1
-    add("S1", "Deck slab: bottom transverse bars", inp.slab_bar_mm, n_tr, W * 1000 - 2 * cov, "Straight", f"@ {s['spacing']:.0f} mm",
-        "Slab bars (bottom)")
+    add("S1", "Deck slab: bottom transverse bars", inp.slab_bar_mm, n_tr, W * 1000 - 2 * cov, "Straight", "",
+        "Slab bars (bottom)", spacing=s["spacing"])
     n_lb = math.floor((W * 1000 - 2 * cov) / s["long_spacing"]) + 1
     ls10 = 25 * math.ceil(anc["Slab bars (bottom)"]["ls"] * 10 / inp.slab_bar_mm / 25)        # l_s scales with φ
     out["ls_10"] = ls10
-    add("S2", "Deck slab: bottom longitudinal bars", 10, n_lb, Ls_long, "Straight", f"@ {s['long_spacing']:.0f} mm", ls10)
+    add("S2", "Deck slab: bottom longitudinal bars", 10, n_lb, Ls_long, "Straight", "", ls10, spacing=s["long_spacing"])
     if k["ok_depth"]:
         H_s, B_s = allowances(inp.slab_bar_mm)
         n_tc = math.floor((Lg * 1000 - 2 * end_c) / k["spacing"]) + 1
         Lc = (k["lc"] + inp.girder_width / 2) * 1000 + max(anc["Slab bars (top)"]["lbnet"], inp.girder_spacing * 300)
         add("S3", "Cantilever: top bars", inp.slab_bar_mm, 2 * n_tc, Lc, "",
-            f"@ {k['spacing']:.0f} mm, both sides; bent down at the edge, past the outer girder by the anchorage length",
-            "Slab bars (top)", left=("down", 150))
+            "both sides; bent down at the edge, past the outer girder by the anchorage length",
+            "Slab bars (top)", left=("down", 150), spacing=k["spacing"])
         if n > 2:
             n_ti = math.floor((Lg * 1000 - 2 * end_c) / k["spacing_int"]) + 1
             add("S4", "Deck slab: top bars over inner girders", inp.slab_bar_mm, n_ti * (n - 2),
                 inp.girder_spacing * 600 + inp.girder_width * 1000, "Straight",
-                f"@ {k['spacing_int']:.0f} mm, 0.3 of the panel each side of the girder")
+                "0.3 of the panel each side of the girder", spacing=k["spacing_int"])
     n_tl = math.floor((W * 1000 - 2 * cov) / s_tl) + 1
-    add("S5", "Deck slab: top longitudinal bars", 10, n_tl, Ls_long, "Straight", f"@ {s_tl:.0f} mm, hold the top bars", ls10)
+    add("S5", "Deck slab: top longitudinal bars", 10, n_tl, Ls_long, "Straight", "hold the top bars", ls10, spacing=s_tl)
     # cross girders
     if c.get("nbar"):
         Lcg = ((n - 1) * inp.girder_spacing + inp.girder_width) * 1000 - 2 * end_c
@@ -433,9 +434,30 @@ def detail(inp, res, log: CalcLog) -> dict:
             Dc = inp.cross_girder_depth * 1000
             nl_c = math.floor(((n - 1) * inp.girder_spacing - inp.girder_width) * 1000 / c["s_links"]) + 1
             lk = 2 * (inp.cross_girder_width * 1000 - 2 * 40 - 10 + Dc - inp.slab_thickness * 1000 - 2 * 40 - 10) + 24 * 10
-            add("C3", "Cross girders: links", 10, nl_c * ncg, lk, "Closed link, 135° hooks", f"@ {c['s_links']:.0f} mm",
+            add("C3", "Cross girders: links", 10, nl_c * ncg, lk, "Closed link, 135° hooks", "", spacing=c["s_links"],
                 geom={"type": "link", "a": round(inp.cross_girder_width * 1000 - 2 * 40 - 10),
                       "b": round(Dc - inp.slab_thickness * 1000 - 2 * 40 - 10), "hook": 100})
+    # group by member, in the order a site works: deck slab, main girders, cross girders
+    order = [("S", "Deck slab"), ("G", "Main girders"), ("C", "Cross girders")]
+    for r_ in rows_out:
+        r_["Section"] = next((nm for pre, nm in order if r_["Mark"].startswith(pre)), "Other")
+        for pref in ("Deck slab: ", "Cantilever: ", "Main girders: ", "Cross girders: "):
+            if r_["Member"].startswith(pref):                                # the section heading names the member
+                m_ = ("Cantilever " if pref == "Cantilever: " else "") + r_["Member"][len(pref):]
+                r_["Member"] = m_[0].upper() + m_[1:]
+    names = [nm for _, nm in order] + ["Other"]
+    rows_out.sort(key=lambda r_: names.index(r_["Section"]))                 # stable: marks keep their order
+    for i_, r_ in enumerate(rows_out, start=1):                              # running serial number, first column
+        old = dict(r_)
+        r_.clear()
+        r_.update({"Sl. No.": i_, **old})
+    out["sections"] = []
+    for nm in names:
+        rs = [r_ for r_ in rows_out if r_["Section"] == nm]
+        if rs:
+            out["sections"].append({"name": nm, "rows": rs, "kg": round(sum(r_["Weight (kg)"] for r_ in rs), 1),
+                                    "by_dia": {d_: round(sum(r_["Weight (kg)"] for r_ in rs if r_["Bar (mm)"] == d_), 1)
+                                               for d_ in sorted({r_["Bar (mm)"] for r_ in rs})}})
     out["schedule"] = rows_out
     tot = sum(r["Weight (kg)"] for r in rows_out)
     out["total_kg"] = tot
