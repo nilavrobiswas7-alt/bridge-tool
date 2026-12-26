@@ -17,10 +17,10 @@ try:
     from bridgedesign.staad import write_std
     from bridgedesign.design import courbon_factors
     from bridgedesign import irc
-    from bridgedesign.model3d import build_model, bar_schedule, LAYERS
+    from bridgedesign.model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
     from bridgedesign.designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
 except ImportError:
-    from model3d import build_model, bar_schedule, LAYERS
+    from model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
     from designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
     from inputs import BridgeInput, validate_scope
     from engine import run_design
@@ -321,20 +321,19 @@ with tabs["3D model"]:
     st.markdown("#### 3D model generated from the inputs and the design")
     ca, cb = st.columns([3, 2])
     with ca:
-        shown = st.multiselect("Show", LAYERS, default=[l for l in LAYERS if l != "Class AA vehicle"],
-                               help="Turn layers on and off. Drag to rotate, scroll to zoom, double-click to reset.")
+        shown = st.multiselect("Show", LAYERS, default=DEFAULT_LAYERS,
+                               help="Turn layers on and off. Drag to rotate, scroll to zoom, double-click to reset. "
+                                    "Click a name in the legend to hide it for a moment.")
     with cb:
-        part = st.radio("Part of the span", ["Whole span", "Middle 4 m", "End 4 m (near support)"],
-                        horizontal=True,
-                        help="Showing a 4 m part makes the bars easier to see.")
-    L = used.span
-    xr = {"Whole span": (0.0, L), "Middle 4 m": (L / 2 - 2, L / 2 + 2),
-          "End 4 m (near support)": (0.0, 4.0)}[part]
-    fig3d = build_model(used, res, g["tracks"], vehicle=AA, layers=set(shown), x_range=xr)
-    st.plotly_chart(fig3d, width="stretch", config={"displaylogo": False})
-    st.caption("Rebar is drawn at its designed position and spacing. Hanger bars are nominal (detailing), "
-               "Top (hogging) steel over the girders is in the bar schedule and the design report.")
-    st.caption("The full bar bending schedule, with cutting lengths, laps and weights, is in the Detailing tab.")
+        part = st.selectbox("View", VIEWS, index=1,
+                            help="Like a section box in Revit: a shorter part of the deck makes the bars easier to see.")
+    with st.spinner("Building the 3D model..."):
+        fig3d = build_model(used, res, g["tracks"], vehicle=AA, layers=set(shown), view=part)
+    st.plotly_chart(fig3d, width="stretch", config={"displaylogo": False, "toImageButtonOptions": {"scale": 2}})
+    st.caption("Bars are drawn at their real diameter and position, with bends at the IRC 112 mandrel size, bent-up "
+               "girder ends, curtailed rows, 135° link hooks and staggered laps where a bar is longer than the stock "
+               "length. Concrete turns see-through when bars are shown; show Concrete alone for the finished deck. "
+               "Hover a bar to see what it is. The bar bending schedule is in the Detailing tab.")
     st.download_button("Download 3D model (interactive HTML)",
                        fig3d.to_html(include_plotlyjs="cdn", full_html=True),
                        file_name="bridge_3d_model.html", mime="text/html")
