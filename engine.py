@@ -5,6 +5,7 @@ from inputs import BridgeInput, validate_scope
 from calclog import CalcLog
 from design import design_deck_slab, design_cantilever, design_girders, design_cross_girders
 from grillage import solve_grillage
+from detailing import detail
 
 
 class OutOfScope(Exception):
@@ -52,5 +53,7 @@ def run_design(inp: BridgeInput, strict: bool = True) -> dict:
     if over < 1.0:
         log.warn("Courbon's method gives a lower outer-girder share than the grillage: "
                  "design the outer girder with the grillage value.")
-    return {"input": inp, "log": log, "slab": slab, "cantilever": cant, "girders": girders, "cross": cross,
-            "grillage": gr}
+    res = {"input": inp, "log": log, "slab": slab, "cantilever": cant, "girders": girders, "cross": cross,
+           "grillage": gr}
+    res["detailing"] = detail(inp, res, log)
+    return res

@@ -18,11 +18,13 @@ try:
     from . import irc
     from . import clauses as CL
     from . import liveload as LL
+    from . import detailing as DTL
     from .pigeaud import pigeaud
 except ImportError:
     import irc
     import clauses as CL
     import liveload as LL
+    import detailing as DTL
     from pigeaud import pigeaud
 
 AA = irc.CLASS_AA_TRACKED
@@ -45,6 +47,15 @@ ABBREVIATIONS = [
 
 # Meaning of every symbol (LaTeX -> plain words). Each symbol has one meaning.
 SYM = {
+    r"f_{yd}": "Design yield strength of steel, f_y / 1.15", r"f_{bd}": "Design bond stress between bar and concrete (IRC 112 Table 15.3)",
+    r"k": "Anchorage length in bar diameters", r"l_{b,net}": "Design anchorage length", r"l_s": "Lap length", r"\eta": "Bond factor: 1 for good bond, 1.43 for poor bond",
+    r"\alpha_1": "Lap factor for the share of bars lapped at one section", r"a_l": "Shift of the moment diagram towards the support",
+    r"l_\alpha": "Extra bar length beyond the point where it is no longer needed", r"x_t": "Distance from the support where the remaining bars just suffice",
+    r"x_c": "Distance from the support where the bar actually stops", r"F_s": "Tie force to be anchored at the end support",
+    r"l_{req}": "Anchorage needed beyond the bearing face", r"l_{av}": "Straight length available beyond the bearing face",
+    r"e_g": "Girder end beyond the bearing centre line", r"b_{brg}": "Bearing length along the span", r"l_{leg}": "Length of the bent-up leg at the girder end",
+    r"A_{s,sur}": "Side-face (surface) steel needed on each web face", r"h_w": "Height of web face needing side-face steel", r"W_s": "Total weight of reinforcement",
+    r"\cot\theta": "Cotangent of the concrete strut angle used for the links", r"V_{Ed}": "Design shear force at the support",
     r"M_{BL,v}": "Short-span moment from one vehicle (with impact and continuity)", r"S_P": "Sum over the loads in the panel of P (m₁ + μ m₂), from plate theory",
     r"V_{BL,v}": "Slab shear from one vehicle (with impact)", r"M_{0,v}": "Largest moment of one vehicle on the span, no impact",
     r"M_{L,A,c}": "Outer girder moment from one load combination", r"M_{L,B,c}": "Inner girder moment from one load combination",
@@ -745,7 +756,7 @@ def build_document(inp, res):
                 note=f"Placed in {g['rows']} rows, up to {g['per_row']} bars in a row.", expect=(MG, "n"))
     Asg = b.step("Steel provided", "The bars actually placed in every girder.", "A_{s}", r"n A_b", rf"{nb} \times {num(abg)}", nb * abg, "mm²", [("n", nb, "bars"), ("A_b", abg, "mm²")], expect=g["As_prov"])
     b.check("Is there enough bending steel?", "A_{st}", Areq, "A_{s}", Asg, "mm²", "The steel provided is enough.", "Not enough steel.")
-    hg = max(pg, 25.0)
+    hg = g["gap"]
     ca = b.step("Actual centre of the bar group", "We assumed this distance earlier, so now we check it.", "c_a", r"c + \phi_v + \frac{\phi}{2} + \frac{(n_r - 1)(\phi + h_g)}{2}",
                 rf"{num(inp.girder_clear_cover_mm)} + {num(inp.stirrup_bar_mm)} + \frac{{{num(pg)}}}{{2}} + \frac{{({g['rows']} - 1) \times ({num(pg)} + {num(hg)})}}{{2}}",
                 inp.girder_clear_cover_mm + inp.stirrup_bar_mm + pg / 2 + (g["rows"] - 1) * (pg + hg) / 2, "mm",
@@ -859,6 +870,76 @@ def build_document(inp, res):
                 rf"\frac{{{num(RAa)}}}{{{num(etaG)}}}", RAa / etaG, "", [("R_{A,AA}", RAa, "–"), (r"\eta_G", etaG, "–")])
     b.check("Is Courbon on the safe side for the outer girder?", "1", 1.0, r"\eta_r", er, "", "Yes. Courbon gives the higher load.", "No. Design the outer girder with the grillage share instead.")
 
+    # ======================================================= detailing ====
+    DT = "Detailing"
+    dtl = res["detailing"]
+    b.part("F", "Reinforcement detailing", "How the bars are anchored, lapped, stopped and spaced, so that the steel designed above can actually work. "
+           "Rules from IRC 112:2020 Sections 15 and 16; bar masses from IS 1786; bar shapes and cutting lengths from IS 2502.")
+    b.head("Anchorage and lap lengths")
+    kf = b.step("Anchorage factor", "How many bar diameters of straight bar are needed to transfer the bar's full design force into the concrete, "
+                f"with the design bond stress f_bd = {num(DTL.fbd(fck))} N/mm² for M{fck:.0f}.", "k", r"\frac{f_{yd}}{4 f_{bd}}", r"\text{read from IRC 112 Table 15.4}",
+                DTL.k_factor(fck, fy), "", [("f_{yd}", fy / 1.15, "N/mm²"), ("f_{bd}", DTL.fbd(fck), "N/mm²")], CL.ref("bond"), expect=(DT, "k"))
+    for nm_, a_ in dtl["anc"].items():
+        fac = 1 if a_["fav"] else 1.43
+        b.step(f"Anchorage length: {nm_.lower()}", ("Good bond (bar low in the pour)." if a_["fav"] else "Poorer bond near the top of a deep pour, so the length is 1.43 times longer.")
+               + " Straight bar, steel fully used (conservative).", "l_{b,net}", r"\eta k \phi \ge \max(0.3 l_b, 10\phi, 100)",
+               rf"{num(fac)} \times {num(kf)} \times {num(a_['d'])}", a_["lbnet"], "mm", [(r"\eta", fac, "–"), ("k", kf, "–"), (r"\phi", a_["d"], "mm")],
+               CL.ref("anchorage"), expect=(DT, f"l_{{b,net}}[{nm_}]"))
+        b.step(f"Lap length: {nm_.lower()}", "Laps are staggered so that not more than half the bars are lapped at one section; α₁ = 1.4.", "l_s",
+               r"\alpha_1 l_{b,net} \ge \max(0.3\alpha_1 l_b, 15\phi, 200)", rf"1.4 \times {num(a_['lbnet'])}", a_["ls"], "mm",
+               [(r"\alpha_1", 1.4, "–"), ("l_{b,net}", a_["lbnet"], "mm")], CL.ref("laps"), expect=(DT, f"l_s[{nm_}]"))
+    b.head("Spacing of bars and links")
+    for c_ in dtl["checks"]:
+        if c_["Check"].startswith(("Clear gap", "Bar size", "Clear distance", "Transverse spacing", "Link spacing (")):
+            b.check(c_["Check"], rf"\text{{{c_['labels'][0]}}}", c_["demand"], rf"\text{{{c_['labels'][1]}}}", c_["capacity"], c_["unit"], f"Yes ({c_['ref']}).", "No.",
+                    ok=c_["ok"])
+    b.head("Stopping the girder bars (curtailment)")
+    al_ = b.step("Shift of the moment diagram", "Diagonal cracks make the bottom steel carry more force than the bending moment alone suggests, "
+                 "so the moment diagram is moved towards the support by a_l before the bars are stopped.", "a_l", r"\frac{z \cot\theta}{2}",
+                 rf"\frac{{0.9 \times {num(g['d'])} \times {num(g['cot'] if g['cot'] == g['cot'] else 1)}}}{{2}}", log.get("a_l", DT), "mm",
+                 [("z", 0.9 * g["d"], "mm"), (r"\cot\theta", g["cot"] if g["cot"] == g["cot"] else 1, "–")], CL.ref("curtailment"), expect=(DT, "a_l"))
+    la_ = b.step("Extra length beyond the point where a bar is no longer needed", "", r"l_\alpha", r"\max(d, l_{b,net})",
+                 rf"\max({num(g['d'])}, {num(dtl['anc']['Girder bottom bars']['lbnet'])})", log.get(r"l_\alpha", DT), "mm", [("d", g["d"], "mm")],
+                 CL.ref("curtailment"), expect=(DT, r"l_\alpha"))
+    for st_ in dtl["stages"]:
+        b.step(f"Row {st_['row']}: where its {st_['bars']} bars can stop", f"The remaining {st_['remaining']} bars can carry the moment from the support up to x_t "
+               "(moment diagram taken as a parabola). The row then continues a_l + l_α further towards the support.", "x_c",
+               r"x_t - a_l - l_\alpha", rf"{num(st_['x_t'])} - {num(al_)} - {num(la_)}", st_["x_cut"], "mm", [("x_t", st_["x_t"], "mm")], CL.ref("curtailment"),
+               "Less than 500 mm from the bearing, so the row is run to the support." if st_["to_support"] else
+               f"The bars are {num(st_['length'] / 1000)} m long, centred on the span.", expect=(DT, f"x_c[{st_['row']}]"))
+    e_ = dtl["end"]
+    b.head("Anchorage at the end support")
+    b.step("Force to be anchored at the bearing", "The bottom bars must hold a tie force at the support, from the shear and the shift a_l.", "F_s",
+           r"V_{Ed} \frac{a_l}{d}", rf"{num(max(g['Vu_out'], g['Vu_in']))} \times \frac{{{num(al_)}}}{{{num(g['d'])}}}", e_["Fs"], "kN",
+           [("V_{Ed}", max(g["Vu_out"], g["Vu_in"]), "kN"), ("a_l", al_, "mm"), ("d", g["d"], "mm")], CL.ref("end_support"), expect=(DT, "F_s"))
+    b.step("Anchorage needed beyond the bearing face", "Two-thirds of the anchorage length for the force F_s, measured from the line of contact with the bearing.", "l_{req}",
+           r"\frac{2}{3} l_{b,net}", rf"\frac{{2}}{{3}} \times {num(e_['req'] * 1.5)}", e_["req"], "mm", [], CL.ref("end_support"), expect=(DT, "l_{req}"))
+    b.step("Straight length available", "From the bearing face to the end of the girder, less the end cover.", "l_{av}", r"e_g + \frac{b_{brg}}{2} - c_{end}",
+           rf"{num(inp.girder_end_projection * 1000)} + {num(inp.bearing_length * 500)} - 50", e_["avail"], "mm",
+           [("e_g", inp.girder_end_projection * 1000, "mm"), ("b_{brg}", inp.bearing_length * 1000, "mm")], expect=(DT, "l_{av}"))
+    if e_["bend"]:
+        b.step("Bars bent up at the girder end", "The straight length is too short, so the bars are bent up 90°; a bend counts 0.7 of the straight length.", "l_{leg}",
+               r"0.7 l_{req} - l_{av} + B", r"\text{with the IS 2502 bend allowance}", e_["leg"], "mm", [], CL.ref("anchorage"), expect=(DT, "l_{leg}"))
+    for c_ in dtl["checks"]:
+        if c_["Check"].startswith(("Bars carried", "Anchorage at the end", "Link spacing over laps")):
+            b.check(c_["Check"], rf"\text{{{c_['labels'][0]}}}", c_["demand"], rf"\text{{{c_['labels'][1]}}}", c_["capacity"], c_["unit"], f"Yes ({c_['ref']}).", "No.", ok=c_["ok"])
+    sd_ = dtl["side"]
+    if sd_["needed"]:
+        b.head("Side-face steel in the girder web")
+        b.step("Side-face steel needed on each face", "Girders deeper than 1 m need bars along the web faces to control cracking there.", "A_{s,sur}",
+               r"0.01 c h_w", rf"0.01 \times {num(inp.girder_clear_cover_mm)} \times {num(sd_['h'])}", log.get("A_{s,sur}", DT), "mm²",
+               [("c", inp.girder_clear_cover_mm, "mm"), ("h_w", sd_["h"], "mm")], CL.ref("surface"), f"Provide {sd_['n']} bars of {sd_['dia']} mm on each face.",
+               expect=(DT, "A_{s,sur}"))
+        for c_ in dtl["checks"]:
+            if c_["Check"].startswith("Side-face"):
+                b.check(c_["Check"], rf"\text{{{c_['labels'][0]}}}", c_["demand"], rf"\text{{{c_['labels'][1]}}}", c_["capacity"], c_["unit"], f"Yes ({c_['ref']}).", "No.", ok=c_["ok"])
+    b.head("Deck slab")
+    for c_ in dtl["checks"]:
+        if c_["Element"] == "Deck slab" and not c_["Check"].startswith("Clear gap"):
+            b.check(c_["Check"], rf"\text{{{c_['labels'][0]}}}", c_["demand"], rf"\text{{{c_['labels'][1]}}}", c_["capacity"], c_["unit"], f"Yes ({c_['ref']}).", "No.", ok=c_["ok"])
+    b.step("Total reinforcement", f"From the bar bending schedule ({num(dtl['kg_per_m2'])} kg per m² of deck).", "W_s", r"\sum n L m", r"\text{bar bending schedule}",
+           dtl["total_kg"] / 1000, "t", [], CL.ref("bar_mass") + "; " + CL.ref("bar_shapes"), expect=(DT, "W_s"))
+
     checks = [(p.title, i["title"], i["ok"], i["text"]) for p in b.parts for i in p.items if i["kind"] == "check" and not i.get("info")]
     summary = [
         ("Deck slab", f"{num(ph)} mm bars at {num(s['spacing'])} mm (across), {s['long_bar']} mm bars at {num(s['long_spacing'])} mm (along)", f"Mu = {num(Mu)} kN·m/m, Vu = {num(Vu)} kN/m"),
@@ -883,6 +964,8 @@ def build_document(inp, res):
         "A fatigue verification is not carried out; the tool only checks whether one is needed (IRC 112 Cl. 5.3.2.5).",
         "Bearings, substructure, foundations, wind, earthquake, temperature, shrinkage and creep are not checked.",
         "Deflection uses 0.7 of the uncracked stiffness, as IRC 112 Cl. 12.4.2 allows; long-term deflection is not computed.",
+        "Detailing gives anchorage, laps, curtailment, spacing and the bar bending schedule; it does not draw the construction drawings. "
+        "Kerb, railing, bearing-zone and end-diaphragm steel are not included in the schedule.",
     ]
     verify = [(i["no"], i["title"], i["ref"] or "–") for p in b.parts for i in p.steps if i["verify"]]
     return {"name": inp.name, "parts": b.parts, "mismatch": b.mismatch, "symbols": sorted(b.used.items(), key=lambda kv: (re.sub(r"[\\{}_,]", "", kv[0]).lower(), kv[0])),
@@ -997,7 +1080,7 @@ def fig_girder(inp, g):
     cv, pv, ph = inp.girder_clear_cover_mm, inp.stirrup_bar_mm, inp.girder_bar_mm
     lw = max(2 * k, int(pv * sc))
     dr.rectangle([x0 + cv * sc, y0 + cv * sc, x0 + (bw - cv) * sc, y0 + (D - cv) * sc], outline="#1565c0", width=lw)
-    left, av, gap = g["nbar"], bw - 2 * (cv + pv) - ph, max(ph, 25)
+    left, av, gap = g["nbar"], bw - 2 * (cv + pv) - ph, g["gap"]
     rad = max(ph / 2 * sc, 2.2 * k)
     for r in range(g["rows"]):
         m = min(g["per_row"], left)
@@ -1305,6 +1388,13 @@ def to_docx(doc):
             w.paragraphs[-1].paragraph_format.keep_with_next = True
             w.add_paragraph("Figure 2. Main girder with the steel provided. Links are drawn as one outer loop for clarity.")
 
+    dtl = doc["res"]["detailing"]
+    w.add_heading("Bar bending schedule", 1).paragraph_format.page_break_before = True
+    w.add_paragraph("Cutting lengths include IS 2502 hook and bend allowances and laps where bars exceed the stock length, rounded up to 25 mm. Masses from IS 1786 Table 1.")
+    table(["Mark", "Member", "Bar", "Shape", "No.", "Cut length (m)", "Laps", "Weight (kg)"],
+          [[r_["Mark"], r_["Member"] + (f" ({r_['Note']})" if r_["Note"] else ""), str(r_["Bar (mm)"]), r_["Shape"], str(r_["No."]), f"{r_['Cutting length (m)']:.3f}",
+            str(r_["Laps per bar"]), f"{r_['Weight (kg)']:.0f}"] for r_ in dtl["schedule"]]
+          + [["", "Total reinforcement", "", "", "", "", "", f"{dtl['total_kg']:.0f}"]], [1.2, 5.6, 1.0, 3.2, 1.1, 1.8, 1.0, 1.7], size=8.5)
     w.add_heading("Summary of checks", 1).paragraph_format.page_break_before = True
     table(["Element", "Check", "Result"], [[a, t_, "PASS" if ok else "FAIL"] for a, t_, ok, _ in doc["checks"]], [4.2, 10.2, 2.2])
     w.add_heading("What this design does not cover", 2)
@@ -1589,8 +1679,27 @@ def to_report_docx(doc):
         rows = [[(items[k][0],), items[k][1], *(((items[k + half][0],), items[k + half][1]) if k + half < len(items) else ("", ""))] for k in range(half)]
         table(["Symbol", "Meaning", "Symbol", "Meaning"], [1.8, 6.9, 1.8, 6.9], rows, size=8.5)
 
+    # --------------------------------------------- bar bending schedule --
+    dtl = res["detailing"]
+    w.add_heading(f"{len(doc['parts']) + 3}  Bar bending schedule", 1).paragraph_format.page_break_before = True
+    p = w.add_paragraph("Quantities for the whole superstructure. Cutting lengths include hook and bend allowances (IS 2502 Table II, with IRC 112 mandrel "
+                        f"diameters) and laps where a bar is longer than the {num(inp.stock_length_m)} m stock length, rounded up to the next 25 mm "
+                        "(IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. Laps are staggered, not more than 50% at a section, away from mid-span "
+                        "(MoRTH Cl. 1606.1); couplers to IS 16172 may be used instead for 25 mm and larger bars.")
+    p.runs[0].font.size = Pt(9)
+    BW = [1.1, 4.6, 1.2, 3.3, 1.1, 1.8, 1.1, 1.6, 1.6]
+    tb = table(["Mark", "Member", "Bar (mm)", "Shape", "No.", "Cutting length (m)", "Laps", "Unit mass (kg/m)", "Weight (kg)"], BW, size=8.5)
+    for row in dtl["schedule"]:
+        add_row(tb, [row["Mark"], [row["Member"], row["Note"]] if row["Note"] else row["Member"], str(row["Bar (mm)"]), row["Shape"], str(row["No."]),
+                     f"{row['Cutting length (m)']:.3f}", str(row["Laps per bar"]), f"{row['Unit mass (kg/m)']:.3f}", f"{row['Weight (kg)']:.0f}"], BW, size=8.5)
+    for dia, wt in dtl["by_dia"].items():
+        add_row(tb, ["", f"Total, {dia} mm bars", "", "", "", "", "", "", f"{wt:.0f}"], BW, size=8.5, fill="F2F4F7")
+    add_row(tb, ["", {"t": "Total reinforcement", "b": True}, "", "", "", "", "", "", {"t": f"{dtl['total_kg']:.0f}", "b": True}], BW, size=8.5, fill="DCE3EC")
+    p = w.add_paragraph(f"Steel: {dtl['total_kg'] / 1000:.2f} t, about {dtl['kg_per_m2']:.0f} kg per m² of deck. Wastage, chairs, spacers and binding wire are not included.")
+    p.runs[0].font.size = Pt(9)
+
     # ------------------------------------------------------- notes ------
-    w.add_heading(f"{len(doc['parts']) + 3}  Notes", 1).paragraph_format.page_break_before = True
+    w.add_heading(f"{len(doc['parts']) + 4}  Notes", 1).paragraph_format.page_break_before = True
     w.add_heading("Not covered by this design", 2)
     for x in doc["limits"]:
         w.add_paragraph(x, style="List Bullet").runs[0].font.size = Pt(9.5)

@@ -53,6 +53,12 @@ class BridgeInput:
     girder_clear_cover_mm: float = 40.0
     stirrup_bar_mm: float = 10.0
     stirrup_legs: int = 4
+
+    # --- Detailing --------------------------------------------------------
+    aggregate_mm: float = 20.0         # nominal maximum aggregate size d_g (IS 383)
+    stock_length_m: float = 12.0       # bar length available from the mill; longer bars are lapped
+    girder_end_projection: float = 0.25  # girder end beyond the bearing centre line (m)
+    bearing_length: float = 0.30       # bearing length along the span (m)
     cross_girder_bar_mm: float = 25.0
 
     name: str = "RCC T-girder bridge"

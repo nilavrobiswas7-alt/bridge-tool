@@ -268,7 +268,8 @@ def design_cantilever(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     s = min(math.floor(1000 * ab / need / 10) * 10, 250)
     As_prov = log.add(S, "Top steel provided over the outer girder", "A_{s,c,prov}", 1000 * ab / s, "mm²/m", "", "",
                       f"{inp.slab_bar_mm:.0f} mm bars at {s:.0f} mm")
-    s_i = min(math.floor(1000 * ab / Ast_i / 10) * 10, 250)
+    As_main = 1000 * ab / slab["spacing"]                        # bottom main steel provided at mid-span
+    s_i = min(math.floor(1000 * ab / max(Ast_i, 0.6 * As_main) / 10) * 10, 250)   # IRC 112 Cl. 16.6.1.1(7): ≥ 60%
     VRdc = log.add(S, "Shear resistance (for information)", "V_{Rd,c,c}", irc.vrdc(inp.fck, b, d, As_prov)["VRdc"], "kN/m", "",
                    C.ref("vrdc"), "IRC 112:2020 B3.2: a slab designed by the effective width method need not be checked "
                    "for shear, so this value is not a pass/fail check.")
@@ -507,7 +508,7 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
                   C.ref("flanged" if flanged else "is456_flexure") + "; minimum: " + C.ref("as_min"))
     ab = bar_area(inp.girder_bar_mm)
     nbar = math.ceil(Ast / ab)
-    gap = max(inp.girder_bar_mm, 25.0)
+    gap = max(inp.girder_bar_mm, inp.aggregate_mm + 10, 20.0)     # IRC 112:2020 Cl. 15.2.1(2)
     avail = inp.girder_width * 1000 - 2 * (inp.girder_clear_cover_mm + inp.stirrup_bar_mm)
     per_row = max(2, int((avail + gap) // (inp.girder_bar_mm + gap)))
     rows = math.ceil(nbar / per_row)
@@ -597,7 +598,8 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     return {"Mu_out": Mu_out, "Mu_in": Mu_in, "Vu_out": Vu_out, "Vu_in": Vu_in,
             "MD": MD, "VD": VD, "ML_out": ML_out, "ML_in": ML_in, "VL_out": VL_out, "VL_in": VL_in,
             "fac_out": fac_aa[0], "fac_in": max(fac_aa[1:-1]), "cases": cases, "gov_M": gM, "gov_D": gD, "vdata": vdata, "w": w, "P_cg": P_cg, "cg_positions": [p[1] for p in pts],
-            "d": d, "bf": bf, "xu": xu, "Ast": Ast, "nbar": nbar, "rows": rows, "per_row": per_row,
+            "d": d, "bf": bf, "xu": xu, "Ast": Ast, "nbar": nbar, "rows": rows, "per_row": per_row, "gap": gap,
+            "cot": sh.get("cot", float("nan")),
             "As_prov": As_prov, "VRdc": VRdc, "s_links": sh["s_prov"], "tracks": tracks,
             "centroid": centroid, "flanged": flanged, "sigma_rare": sig_r, "sigma_qp": sig_q,
             "phi_max": dmax, "s_crack": smax_c, "pitch": pitch, "fatigue_ok": fat_ok, "deflection": dfl,

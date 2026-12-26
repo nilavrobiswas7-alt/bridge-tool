@@ -81,6 +81,13 @@ with st.sidebar:
         girder_bar = st.selectbox("Girder main bar (mm)", [20, 25, 32], index=1)
         stirrup = st.selectbox("Girder link bar (mm)", [8, 10, 12], index=1)
 
+    with st.expander("Detailing"):
+        agg = st.selectbox("Maximum aggregate size (mm)", [10, 20, 25, 40], index=1,
+                           help="Sets the least clear gap between bars: larger of bar size, aggregate + 10 mm and 20 mm (IRC 112 Cl. 15.2.1).")
+        stock = st.number_input("Stock bar length (m)", 6.0, 18.0, 12.0, 0.5, help="Bars longer than this are lapped.")
+        brg = st.number_input("Bearing length along the span (m)", 0.15, 0.60, 0.30, 0.05)
+        endp = st.number_input("Girder end beyond the bearing centre (m)", 0.15, 0.60, 0.25, 0.05)
+
     with st.expander("Code values used"):
         st.caption("Concrete 25 kN/m³ and asphalt 22 kN/m³ (IRC 6:2017 Cl. 203); load factors 1.35 structure, "
                    "1.75 surfacing, 1.5 live load (IRC 6:2017 Table B.2); SLS 1.2 on surfacing (Table B.3); "
@@ -93,7 +100,8 @@ inp = BridgeInput(
     span=span, carriageway=cw, n_girders=int(ng), girder_spacing=sp, girder_depth=depth, girder_width=bw_in,
     slab_thickness=slab_t, cross_girder_spacing=cgs, fck=float(fck), fyk=float(fyk),
     slab_bar_mm=float(slab_bar), girder_bar_mm=float(girder_bar), stirrup_bar_mm=float(stirrup),
-    slab_bar_spacing_mm=None, vehicles=chosen, class_a=use_a, cantilever_root_thickness=cant_t)
+    slab_bar_spacing_mm=None, vehicles=chosen, class_a=use_a, cantilever_root_thickness=cant_t,
+    aggregate_mm=float(agg), stock_length_m=stock, bearing_length=brg, girder_end_projection=endp)
 
 problems = validate_scope(inp)
 if problems:
@@ -153,6 +161,9 @@ _dm, _sm = log.get("\\phi_{max}", "Deck slab"), log.get("s_{max}", "Deck slab")
 checks.insert(3, check("Deck slab", "Crack control: bar size", inp.slab_bar_mm, _dm, "mm"))
 checks.insert(4, check("Deck slab", "Crack control: bar spacing", s["spacing"], _sm, "mm"))
 checks.insert(5, check("Deck slab", "Effective depth", log.get("d_{req}", "Deck slab"), s["d"], "mm"))
+dtl = res["detailing"]
+for dc in dtl["checks"]:
+    checks.append(check("Detailing", f"{dc['Element']}: {dc['Check']}", dc["demand"], dc["capacity"], dc["unit"]))
 n_fail = sum(ch["Status"] == "Fail" for ch in checks)
 notes = [w for w in log.warnings if not any(k in w for k in ("V_Rd,c", "crack control", "effective depth", "deflection",
                                                               "0.8 f_yk", "root depth"))]
@@ -273,7 +284,8 @@ def checks_table(rows, show_element=True):
 
 
 # -------------------------------------------------------------------- tabs --
-names = ["Overview", "Live load", "3D model", "Design document", "Deck slab", "Cantilever slab", "Main girders", "Cross girders"]
+names = ["Overview", "Live load", "3D model", "Design document", "Deck slab", "Cantilever slab", "Main girders", "Cross girders",
+         "Detailing"]
 names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
 
@@ -322,11 +334,7 @@ with tabs["3D model"]:
     st.plotly_chart(fig3d, width="stretch", config={"displaylogo": False})
     st.caption("Rebar is drawn at its designed position and spacing. Hanger bars are nominal (detailing), "
                "Top (hogging) steel over the girders is in the bar schedule and the design report.")
-    st.markdown("#### Bar schedule")
-    sched = pd.DataFrame(bar_schedule(used, res))
-    st.dataframe(sched, hide_index=True, width="stretch")
-    st.caption(f"Total reinforcement ≈ {sched['Weight (kg)'].sum() / 1000:.1f} t "
-               "(straight lengths, laps and hooks not included).")
+    st.caption("The full bar bending schedule, with cutting lengths, laps and weights, is in the Detailing tab.")
     st.download_button("Download 3D model (interactive HTML)",
                        fig3d.to_html(include_plotlyjs="cdn", full_html=True),
                        file_name="bridge_3d_model.html", mime="text/html")
@@ -455,6 +463,39 @@ with tabs["Calculation log"]:
                                 "Unit": x.unit, "Clause": x.clause, "Note": x.note,
                                 "Method": "IS 456 / textbook" if x.verify else ""} for x in log.steps]),
                  hide_index=True, width="stretch", height=600)
+
+with tabs["Detailing"]:
+    k = st.columns(4)
+    k[0].metric("Total reinforcement", f"{dtl['total_kg'] / 1000:.2f} t")
+    k[1].metric("Per m² of deck", f"{dtl['kg_per_m2']:.0f} kg")
+    k[2].metric("Girder lap length", f"{dtl['anc']['Girder bottom bars']['ls']:.0f} mm")
+    k[3].metric("Girder bars stopped", f"{sum(st_['bars'] for st_ in dtl['stages'] if not st_['to_support'])} of {g['nbar']}")
+    checks_table([ch for ch in checks if ch["Element"] == "Detailing"], show_element=False)
+    st.markdown("#### Anchorage and lap lengths (IRC 112:2020 Cl. 15.2)")
+    anc_df = pd.DataFrame(dtl["anchorage"])
+    st.dataframe(anc_df, hide_index=True, width="stretch",
+                 column_config={c_: st.column_config.NumberColumn(format="%.0f") for c_ in ("l_b (mm)", "l_b,net (mm)", "Lap l_s (mm)", "Mandrel (mm)")})
+    st.markdown("#### Curtailment of girder bottom bars (IRC 112:2020 Cl. 16.5.1.3)")
+    st.dataframe(pd.DataFrame([{"Row (from bottom)": st_["row"], "Bars per girder": st_["bars"], "Bars remaining": st_["remaining"],
+                                "Needed up to x_t (m)": st_["x_t"] / 1000, "Stops at x_c (m)": st_["x_cut"] / 1000,
+                                "Bar length (m)": st_["length"] / 1000, "Runs to support": "yes" if st_["to_support"] else "no"}
+                               for st_ in dtl["stages"]]), hide_index=True, width="stretch",
+                 column_config={c_: st.column_config.NumberColumn(format="%.2f") for c_ in ("Needed up to x_t (m)", "Stops at x_c (m)", "Bar length (m)")})
+    e_ = dtl["end"]
+    st.caption(f"Distances from the bearing centre line. End support: tie force {e_['Fs']:.0f} kN; anchorage needed {e_['req']:.0f} mm beyond the bearing face, "
+               f"{e_['avail']:.0f} mm straight available" + (f", so the bars are bent up with a {e_['leg']:.0f} mm leg." if e_["bend"] else "."))
+    st.markdown("#### Bar bending schedule (whole superstructure)")
+    sched = pd.DataFrame(dtl["schedule"])
+    st.dataframe(sched, hide_index=True, width="stretch",
+                 column_config={"Cutting length (m)": st.column_config.NumberColumn(format="%.3f"),
+                                "Unit mass (kg/m)": st.column_config.NumberColumn(format="%.3f"),
+                                "Weight (kg)": st.column_config.NumberColumn(format="%.0f")})
+    st.caption("Cutting lengths include IS 2502 hook and bend allowances and laps where a bar is longer than the "
+               f"{used.stock_length_m:g} m stock length, rounded up to 25 mm (IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. "
+               "Stagger laps (not more than 50% at a section) away from mid-span (MoRTH Cl. 1606.1); couplers to IS 16172 may replace laps.")
+    st.download_button("Download bar bending schedule (CSV, opens in Excel)", sched.to_csv(index=False).encode("utf-8-sig"),
+                       file_name="bar_bending_schedule.csv", mime="text/csv")
+    steps_table("Detailing")
 
 with tabs["Downloads"]:
     st.markdown("**Calculation report** — every step with its formula, value and IRC clause. "
