@@ -18,9 +18,11 @@ try:
     from bridgedesign.design import courbon_factors
     from bridgedesign import irc
     from bridgedesign.model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
+    from bridgedesign import overview3d as OV
     from bridgedesign.designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
 except ImportError:
     from model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
+    import overview3d as OV
     from designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
     from inputs import BridgeInput, validate_scope
     from engine import run_design
@@ -198,49 +200,6 @@ m[4].metric("Outer girder load share", f"{g['fac_out']:.3f}",
 
 
 # ---------------------------------------------------------------- drawings --
-def cross_section_fig():
-    xs = used.girder_positions()
-    W = used.overall_width / 2
-    D, t, bw = used.girder_depth, used.slab_thickness, used.girder_width
-    kd, kw, wc = used.kerb_depth, used.kerb_width, used.wearing_coat
-    concrete, edge = "#d9d9d9", "#5e5e5e"
-    fig = go.Figure()
-
-    def rect(x0, y0, x1, y1, fill=concrete, line=edge, dash=None):
-        fig.add_shape(type="rect", x0=x0, y0=y0, x1=x1, y1=y1, fillcolor=fill,
-                      line=dict(color=line, width=1, dash=dash), layer="below")
-
-    rect(-W, D - t, W, D)                                     # slab
-    for x in xs:
-        rect(x - bw / 2, 0, x + bw / 2, D - t)                # ribs
-    rect(-W, D, -W + kw, D + kd); rect(W - kw, D, W, D + kd)  # kerbs
-    rect(-W + kw, D, W - kw, D + wc, fill="#8c8c8c", line="#8c8c8c")   # wearing coat
-    top = D + wc
-    for i, z in enumerate(g["tracks"]):
-        rect(z - AA["track_width"] / 2, top, z + AA["track_width"] / 2, top + 0.18,
-             fill="#f0997b", line="#993c1d")
-        fig.add_annotation(x=z, y=top + 0.18, ax=0, ay=-38, text=f"{AA['total_load'] / 2:.0f} kN",
-                           showarrow=True, arrowhead=2, arrowcolor="#993c1d", font=dict(color="#993c1d"))
-    # labels for girders
-    for i, x in enumerate(xs):
-        fig.add_annotation(x=x, y=-0.12, text=f"Girder {chr(65 + i)}", showarrow=False, yanchor="top")
-    # dimensions
-    yd = -0.55
-    for a, b in zip(xs[:-1], xs[1:]):
-        fig.add_annotation(x=(a + b) / 2, y=yd, text=f"{b - a:g} m", showarrow=False)
-        fig.add_shape(type="line", x0=a, x1=b, y0=yd + 0.12, y1=yd + 0.12, line=dict(color=edge, width=1))
-    kerb_face = -W + kw
-    fig.add_shape(type="line", x0=kerb_face, x1=g["tracks"][0] - AA["track_width"] / 2,
-                  y0=top + 0.45, y1=top + 0.45, line=dict(color="#993c1d", width=1, dash="dot"))
-    fig.add_annotation(x=(kerb_face + g["tracks"][0] - 0.425) / 2, y=top + 0.6,
-                       text=f"{AA['clearance_kerb']} m", showarrow=False, font=dict(color="#993c1d", size=11))
-    fig.update_xaxes(visible=False, range=[-W - 0.4, W + 0.4])
-    fig.update_yaxes(visible=False, scaleanchor="x", range=[-0.8, D + 1.3])
-    fig.update_layout(height=330, margin=dict(l=0, r=0, t=10, b=0), plot_bgcolor="rgba(0,0,0,0)",
-                      paper_bgcolor="rgba(0,0,0,0)", showlegend=False)
-    return fig
-
-
 def sharing_fig():
     xs = used.girder_positions()
     fac, _ = courbon_factors(used, g["tracks"], [AA["total_load"] / 2] * 2)
@@ -290,12 +249,69 @@ names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
 
 with tabs["Overview"]:
-    a, b = st.columns([3, 2])
-    with a:
-        st.markdown("#### Cross-section, Class AA tracked at the kerb (load-sharing check)")
-        st.plotly_chart(cross_section_fig(), width="stretch", config={"displayModeBar": False})
-    with b:
-        st.markdown("#### How the vehicle load is shared")
+    st.markdown("#### Structural model: loads and analysis results")
+    scene = OV.Scene(used, res)
+    o1, o2, o3 = st.columns([5, 4, 3])
+    with o1:
+        ov_loads = st.multiselect("Loads acting", OV.LOADS, default=OV.LOADS, key="ov_loads",
+                                  help="Each load you switch on is drawn on the model and included in the analysis.")
+    with o2:
+        ov_result = st.radio("Result", OV.RESULTS, index=1, horizontal=True, key="ov_result")
+    with o3:
+        ov_limit = st.selectbox("Combination", OV.LIMITS, key="ov_limit",
+                                help="Service: loads as they are. Ultimate: 1.35 self weight, "
+                                     f"{used.gamma_surfacing_uls:g} SIDL, 1.5 live load (IRC 6 Table B.2).")
+    combo, place, xf, simulate, impact = None, 0, None, False, True
+    if OV.LOAD_LL in ov_loads and scene.combos:
+        l1, l2, l3 = st.columns([5, 4, 3])
+        with l1:
+            names_c = [c_.name for c_ in scene.combos]
+            combo = scene.combos[names_c.index(st.selectbox("Live load arrangement (IRC 6 Table 6)", names_c,
+                                                            key="ov_combo"))]
+        places = scene.placements(combo)
+        with l2:
+            clear = [grp[0][1] + used.carriageway / 2 for grp in places]
+            place = st.select_slider("Position across: gap from the left kerb (m)", options=list(range(len(places))),
+                                     value=0, format_func=lambda i: f"{clear[i]:.2f}", key=f"ov_place_{combo.name}",
+                                     help="0 puts the vehicles as close to the left kerb as IRC 6 allows: "
+                                          "the worst case for girder G1.") if len(places) > 1 else 0
+        with l3:
+            impact = st.checkbox("Include impact (Cl. 208)", value=True, key="ov_impact")
+            ov_react = st.checkbox("Show bearing reactions", value=True, key="ov_react")
+        mode = st.radio("Vehicle", ["Stand at one position", "Simulate the vehicle crossing the bridge"],
+                        horizontal=True, key="ov_mode")
+        simulate = mode.startswith("Simulate")
+        if not simulate:
+            x0_, x1_ = scene.crossing(combo, place)
+            xf = st.slider("Front axle position from support A (m)", float(x0_), float(round(x1_, 1)),
+                           float(round(min(scene.default_front(combo, place), x1_), 1)), 0.1, key="ov_x")
+    else:
+        ov_react = st.checkbox("Show bearing reactions", value=True, key="ov_react2")
+    if not ov_loads:
+        st.info("Switch on at least one load to see the analysis.")
+    else:
+        with st.spinner("Analysing..."):
+            fig_ov, summ = scene.figure(set(ov_loads), combo, place, xf, ov_limit, ov_result, ov_react, impact,
+                                        simulate)
+        st.plotly_chart(fig_ov, width="stretch", config={"displaylogo": False})
+        st.caption("Grillage analysis: girders as T-beams, cross girders and slab strips as transverse members, "
+                   "girders simply supported on the bearings. Moments are drawn on the tension side below each "
+                   "girder; hover a diagram to read values along the span. "
+                   + ("Press Play to run the vehicle across; the dashed line is the envelope of the whole crossing. "
+                      if simulate else "")
+                   + "Drag to rotate, scroll to zoom.")
+        st.markdown("##### Results for " + ("the whole crossing (largest value at any vehicle position)"
+                                            if simulate else "this loading"))
+        st.dataframe(pd.DataFrame(summ["rows"]).set_index("Girder"), width="stretch")
+        if simulate and summ["midspan_moment_vs_position"]:
+            tr = summ["midspan_moment_vs_position"]
+            st.markdown("##### Mid-span moment of each girder as the vehicle crosses")
+            st.line_chart(pd.DataFrame(tr).set_index("x").rename_axis("Front axle position (m)"),
+                          y_label="Mid-span moment (kN·m)", height=260)
+        st.caption(f"For comparison, the girder design uses Mu = {g['Mu_out']:.0f} kN·m (outer) and "
+                   f"{g['Mu_in']:.0f} kN·m (inner): the governing arrangement, distributed by Courbon's method, "
+                   "which this analysis lets you check.")
+    with st.expander("How the vehicle load is shared between the girders (Courbon and grillage)"):
         st.plotly_chart(sharing_fig(), width="stretch", config={"displayModeBar": False})
         over = (g["fac_out"] / gr["share"][0] - 1) * 100
         st.caption(f"Courbon puts {over:.0f}% more load on the outer girder than the grillage, "
