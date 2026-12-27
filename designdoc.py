@@ -967,7 +967,7 @@ def build_document(inp, res):
         "A fatigue verification is not carried out; the tool only checks whether one is needed (IRC 112 Cl. 5.3.2.5).",
         "Bearings, substructure, foundations, wind, earthquake, temperature, shrinkage and creep are not checked.",
         "Deflection uses 0.7 of the uncracked stiffness, as IRC 112 Cl. 12.4.2 allows; long-term deflection is not computed.",
-        "Detailing gives anchorage, laps, curtailment, spacing and the bar bending schedule; it does not draw the construction drawings. "
+        "Detailing gives anchorage, laps, curtailment, spacing, the bar bending schedule and the shop drawings, which need checking and signing by a bridge engineer before use. "
         "Kerb, railing, bearing-zone and end-diaphragm steel are not included in the schedule.",
     ]
     verify = [(i["no"], i["title"], i["ref"] or "–") for p in b.parts for i in p.steps if i["verify"]]
@@ -1699,7 +1699,7 @@ def to_report_docx(doc):
     w.add_heading(f"{len(doc['parts']) + 3}  Bar bending schedule", 1).paragraph_format.page_break_before = True
     p = w.add_paragraph("Quantities for the whole superstructure. Cutting lengths include hook and bend allowances (IS 2502 Table II, with IRC 112 mandrel "
                         f"diameters) and laps where a bar is longer than the {num(inp.stock_length_m)} m stock length, rounded up to the next 25 mm "
-                        "(IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. Bars longer than the stock length are listed as their pieces (a, b, ...). "
+                        "(IS 2502 Cl. 5.1.1). Unit masses from IS 1786 Table 1. Bars longer than the stock length are listed as their pieces (a, b, ...), " + (f"girder bottom bars joined by {dtl['couplers']} couplers and other bars lapped. " if dtl["couplers"] else "lapped. ") +
                         "Alternate bars are placed end for end, so only half the bars are lapped at any section and adjacent laps are at least "
                         "1.3 l_s apart (IRC 112 Cl. 15.2.5.1(1), Fig. 15.4(b)), away from mid-span for bottom bars (MoRTH Cl. 1606.1); "
                         "couplers to IS 16172 may be used instead for 25 mm and larger bars.")

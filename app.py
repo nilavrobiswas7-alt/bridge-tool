@@ -18,11 +18,13 @@ try:
     from bridgedesign.design import courbon_factors
     from bridgedesign import irc
     from bridgedesign.model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
+    from bridgedesign import drafting as DRF, drawings as DRW
     from bridgedesign import overview3d as OV
     from bridgedesign import bbs_shapes as BBS
     from bridgedesign.designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
 except ImportError:
     from model3d import build_model, LAYERS, DEFAULT_LAYERS, VIEWS
+    import drafting as DRF, drawings as DRW
     import overview3d as OV
     import bbs_shapes as BBS
     from designdoc import build_document, to_docx, to_report_docx, ABBREVIATIONS
@@ -88,7 +90,11 @@ with st.sidebar:
     with st.expander("Detailing"):
         agg = st.selectbox("Maximum aggregate size (mm)", [10, 20, 25, 40], index=1,
                            help="Sets the least clear gap between bars: larger of bar size, aggregate + 10 mm and 20 mm (IRC 112 Cl. 15.2.1).")
-        stock = st.number_input("Stock bar length (m)", 6.0, 18.0, 12.0, 0.5, help="Bars longer than this are lapped.")
+        splice = st.selectbox("Girder bottom bar joints", ["auto", "coupler", "lap"],
+                              format_func={"auto": "Automatic (lap only if it fits)", "coupler": "Couplers", "lap": "Laps"}.get,
+                              help="Bars longer than the stock length need joints. A lapped pair side by side must still leave the least "
+                                   "clear gap to the next bar (IRC 112 Cl. 15.2.1); where it does not, couplers to IS 16172 are used.")
+        stock = st.number_input("Stock bar length (m)", 6.0, 18.0, 12.0, 0.5, help="Longer bars are lapped or joined by couplers.")
         brg = st.number_input("Bearing length along the span (m)", 0.15, 0.60, 0.30, 0.05)
         endp = st.number_input("Girder end beyond the bearing centre (m)", 0.15, 0.60, 0.25, 0.05)
 
@@ -105,7 +111,7 @@ inp = BridgeInput(
     slab_thickness=slab_t, cross_girder_spacing=cgs, fck=float(fck), fyk=float(fyk),
     slab_bar_mm=float(slab_bar), girder_bar_mm=float(girder_bar), stirrup_bar_mm=float(stirrup),
     slab_bar_spacing_mm=None, vehicles=chosen, class_a=use_a, cantilever_root_thickness=cant_t,
-    aggregate_mm=float(agg), stock_length_m=stock, bearing_length=brg, girder_end_projection=endp)
+    aggregate_mm=float(agg), stock_length_m=stock, girder_splice=splice, bearing_length=brg, girder_end_projection=endp)
 
 problems = validate_scope(inp)
 if problems:
@@ -335,6 +341,20 @@ with tabs["Overview"]:
                           f"2-legged links @ {c['s_links']:.0f} mm"],
     ], columns=["Element", "Provided"]).set_index("Element"))
 
+SHEET_VIEWER = """<div id="b" style="width:100%;height:700px;overflow:hidden;border:1px solid #c5cad1;background:#8b9097;cursor:grab;touch-action:none">
+<div id="s" style="transform-origin:0 0;width:1682px">@@SVG@@</div></div>
+<script>
+const b=document.getElementById('b'),s=document.getElementById('s'),W=1682,H=1188;let k=1,x=0,y=0,d=null;
+const svg=s.querySelector('svg');
+function put(){svg.style.width=(W*k)+'px';svg.style.height=(H*k)+'px';s.style.width=(W*k)+'px';s.style.transform='translate('+x+'px,'+y+'px)'}
+function fit(){k=Math.min(b.clientWidth/W,b.clientHeight/H);x=(b.clientWidth-W*k)/2;y=(b.clientHeight-H*k)/2;put()}
+b.addEventListener('wheel',e=>{e.preventDefault();const r=b.getBoundingClientRect(),u=e.clientX-r.left,v=e.clientY-r.top,
+ n=Math.min(12,Math.max(.2,k*Math.exp(-e.deltaY*.0015)));x=u-(u-x)*n/k;y=v-(v-y)*n/k;k=n;put()},{passive:false});
+b.addEventListener('pointerdown',e=>{d=[e.clientX-x,e.clientY-y];b.setPointerCapture(e.pointerId);b.style.cursor='grabbing'});
+b.addEventListener('pointermove',e=>{if(d){x=e.clientX-d[0];y=e.clientY-d[1];put()}});
+b.addEventListener('pointerup',()=>{d=null;b.style.cursor='grab'});b.addEventListener('dblclick',fit);window.addEventListener('resize',fit);fit();
+</script>"""
+
 with tabs["3D model"]:
     st.markdown("#### 3D model generated from the inputs and the design")
     ca, cb = st.columns([3, 2])
@@ -349,12 +369,59 @@ with tabs["3D model"]:
         fig3d = build_model(used, res, g["tracks"], vehicle=AA, layers=set(shown), view=part)
     st.plotly_chart(fig3d, width="stretch", config={"displaylogo": False, "toImageButtonOptions": {"scale": 2}})
     st.caption("Bars are drawn at their real diameter and position, with bends at the IRC 112 mandrel size, bent-up "
-               "girder ends, curtailed rows, 135° link hooks and staggered laps where a bar is longer than the stock "
+               "girder ends, curtailed rows, 135° link hooks and staggered laps or couplers where a bar is longer than the stock "
                "length. Concrete turns see-through when bars are shown; show Concrete alone for the finished deck. "
                "Hover a bar to see what it is. The bar bending schedule is in the Detailing tab.")
     st.download_button("Download 3D model (interactive HTML)",
                        fig3d.to_html(include_plotlyjs="cdn", full_html=True),
                        file_name="bridge_3d_model.html", mime="text/html")
+
+    # ------------------------------------------------------ shop drawings
+    st.divider()
+    st.markdown("#### Shop drawings (A1, to scale)")
+
+    @st.cache_data(show_spinner=False, max_entries=8)
+    def shop_drawings(key, _inp, _res):
+        """All sheets as SVG for the screen, one PDF and one DXF. Cached until an input changes."""
+        shs = DRW.make_sheets(_inp, _res, n_fail)
+        return ([(s_.no, s_.title, DRF.to_svg(s_)) for s_ in shs], DRF.to_pdf(shs, "Shop drawings, " + (_inp.name or "bridge")), DRF.to_dxf(shs))
+
+    key_dw = repr(used)
+    st.markdown("Eight sheets: general arrangement, girder elevation with bar lengths, girder sections, deck slab, cross girder, 3D views of the "
+                "concrete, 3D views of the reinforcement, and the bar bending schedule with notes. They follow the inputs in the sidebar.")
+    if st.button("Make the shop drawings", type="primary", help="Takes some seconds. Press again after changing an input."):
+        st.session_state["drawn_for"] = key_dw
+    if st.session_state.get("drawn_for") not in (None, key_dw):
+        st.info("The inputs have changed since the last drawings. Press the button to draw this bridge.")
+    if st.session_state.get("drawn_for") == key_dw:
+        try:
+            with st.spinner("Drawing the sheets..."):
+                views, pdf, dxf = shop_drawings(key_dw, used, res)
+        except ValueError as err:
+            st.error(str(err))
+            views = None
+        if views:
+            bad_dt = [ch for ch in dtl["checks"] if not ch["ok"]]
+            if bad_dt or n_fail:
+                st.error("Do not build from these drawings: the design or detailing has checks that fail. "
+                         + "; ".join(f"{ch['Element']}: {ch['Check']}" for ch in bad_dt))
+            st.warning("Status: for review. The drawings are complete for the steel this tool designs (girders, cross girders, deck slab). "
+                       "Before site use, the HOLD list on the last sheet must be closed (kerb steel, bearings, joints, drainage, levels, staging) "
+                       "and a qualified bridge engineer must check and sign them.")
+            pick_sh = st.selectbox("Sheet", range(len(views)), format_func=lambda i_: f"{views[i_][0]}. {views[i_][1]}")
+            page = SHEET_VIEWER.replace("@@SVG@@", views[pick_sh][2])
+            if hasattr(st, "iframe"):                                      # newer Streamlit
+                st.iframe(page, height=720)
+            else:
+                import streamlit.components.v1 as components
+                components.html(page, height=720)
+            st.caption("Scroll to zoom, drag to move, double-click to fit. Bar marks match the bar bending schedule.")
+            b1, b2, b3 = st.columns(3)
+            b1.download_button("Download all sheets (PDF, A1)", pdf, file_name="shop_drawings.pdf", mime="application/pdf", type="primary", width="stretch")
+            b2.download_button("Download for AutoCAD (DXF)", dxf, file_name="shop_drawings.dxf", mime="application/dxf", width="stretch")
+            b3.download_button("Download this sheet (SVG)", views[pick_sh][2], file_name=f"sheet_{views[pick_sh][0]:02d}.svg", mime="image/svg+xml", width="stretch")
+            st.caption("Print the PDF on A1, or on A3 at half scale. In the DXF one unit is 1 mm on the A1 sheet, so a view at 1:25 "
+                       "must be scaled by 25 for full size; shaded 3D pictures appear there as line drawings.")
 
 with tabs["Design document"]:
     doc = build_document(used, res)
@@ -520,7 +587,7 @@ with tabs["Detailing"]:
         st.caption("By bar size: " + BBS.dia_text(sec["by_dia"]))
     st.caption("Spacing is centre to centre; – means the bars are placed by number, not at a spacing. Shapes drawn as in IS 2502 / SP 34: not to scale, dimensions in mm; links have two 135° hooks. Cutting lengths "
                "include IS 2502 hook and bend allowances, rounded up to 25 mm (IS 2502 Cl. 5.1.1); masses from IS 1786 Table 1. "
-               f"Bars longer than the {used.stock_length_m:g} m stock length are listed as their pieces (a, b, ...), lapped by l_s. "
+               f"Bars longer than the {used.stock_length_m:g} m stock length are listed as their pieces (a, b, ...), lapped by l_s or joined by couplers (see the Note). "
                "Alternate bars are placed end for end, so half the bars lap at one place and half at another, at least 1.3 l_s apart "
                "(IRC 112 Cl. 15.2.5.1(1) and Fig. 15.4(b)); laps of bottom bars stay away from mid-span. Couplers to IS 16172 may replace laps.")
     d1, d2 = st.columns(2)

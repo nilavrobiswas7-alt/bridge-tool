@@ -56,6 +56,7 @@ class BridgeInput:
 
     # --- Detailing --------------------------------------------------------
     aggregate_mm: float = 20.0         # nominal maximum aggregate size d_g (IS 383)
+    girder_splice: str = "auto"        # girder bottom bars: "lap", "coupler", or "auto" (lap only where it fits)
     stock_length_m: float = 12.0       # bar length available from the mill; longer bars are lapped
     girder_end_projection: float = 0.25  # girder end beyond the bearing centre line (m)
     bearing_length: float = 0.30       # bearing length along the span (m)
