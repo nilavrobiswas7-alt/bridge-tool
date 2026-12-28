@@ -4,6 +4,7 @@ Loads (toggle each): self weight, superimposed dead load, and a live load arrang
 IRC 6 Table 6, placed anywhere along and across the carriageway. Results from analysis.Grillage:
 bending moment and shear force diagrams on every girder, the deflected shape (coloured contour),
 and bearing reactions, for service (unfactored) or ultimate (factored) combinations.
+Live loads are drawn as vehicles (vehicles3d.py) standing on the wheel positions used in the analysis.
 simulate=True adds animation frames of the vehicle crossing the bridge, with the envelope.
 """
 import numpy as np
@@ -12,9 +13,11 @@ import plotly.graph_objects as go
 try:
     from . import analysis as AN
     from . import liveload as LL
+    from . import vehicles3d as VH
 except ImportError:
     import analysis as AN
     import liveload as LL
+    import vehicles3d as VH
 
 LOAD_DL = "Self weight (DL)"
 LOAD_SIDL = "Wearing coat, kerbs, railings (SIDL)"
@@ -70,23 +73,42 @@ class Scene:
         xs = inp.girder_positions()
         yl, yr = xs[0] - bw / 2, xs[-1] + bw / 2
         xst = [-e] + list(self.G.x) + [L + e]
-        m, k, wc = _Mesh(), _Mesh(), _Mesh()
+        slab, gir, cg, k, wc = _Mesh(), _Mesh(), _Mesh(), _Mesh(), _Mesh()
+        t1 = D - t - 0.005                                       # just under the slab, so that the faces do not flicker
         for xa, xb in zip(xst[:-1], xst[1:]):
-            m.prism([(yl, D - t), (yr, D - t), (yr, D), (yl, D)], xa, xb)
-            m.prism([(-W, D - t), (yl, D - t0), (yl, D), (-W, D)], xa, xb)
-            m.prism([(yr, D - t0), (W, D - t), (W, D), (yr, D)], xa, xb)
+            slab.prism([(yl, D - t), (yr, D - t), (yr, D), (yl, D)], xa, xb)
+            slab.prism([(-W, D - t), (yl, D - t0), (yl, D), (-W, D)], xa, xb)
+            slab.prism([(yr, D - t0), (W, D - t), (W, D), (yr, D)], xa, xb)
             for y in xs:
-                m.prism([(y - bw / 2, 0), (y + bw / 2, 0), (y + bw / 2, D - t), (y - bw / 2, D - t)], xa, xb)
+                gir.box(xa, xb, y - bw / 2, y + bw / 2, 0, t1)
             for s in (-1, 1):
                 y0, y1 = (-W, -W + inp.kerb_width) if s < 0 else (W - inp.kerb_width, W)
-                k.box(xa, xb, y0, y1, D, D + inp.kerb_depth)
-            wc.box(xa, xb, -inp.carriageway / 2, inp.carriageway / 2, D, D + inp.wearing_coat)
+                k.box(xa, xb, y0, y1, D + 0.005, D + inp.kerb_depth)
+            wc.box(xa, xb, -inp.carriageway / 2, inp.carriageway / 2, D + 0.005, D + inp.wearing_coat)
+        E = {"slab": [], "gir": [], "cg": [], "kerb": []}        # outlines, so that every member stands out
+        along = lambda y, z: [(x, y, z) for x in xst]
+        frame_ = lambda x, y0, y1, z0, z1: [(x, y0, z0), (x, y1, z0), (x, y1, z1), (x, y0, z1), (x, y0, z0)]
+        for y in xs:
+            E["gir"] += [along(y + a, z) for a in (-bw / 2, bw / 2) for z in (0, t1)] + [frame_(x, y - bw / 2, y + bw / 2, 0, t1) for x in (-e, L + e)]
+        for s in (-1, 1):
+            y0, y1 = s * W, s * (W - inp.kerb_width)
+            zk = D + inp.kerb_depth
+            E["kerb"] += [along(y0, zk), along(y1, zk), along(y1, D + inp.wearing_coat)] + [frame_(x, y0, y1, D, zk) for x in (-e, L + e)]
+            E["slab"] += [along(y0, D - t), along(y0, D)]
+        for x in (-e, L + e):
+            E["slab"] += [[(x, -W, D), (x, -W, D - t), (x, yl, D - t0), (x, yr, D - t0), (x, W, D - t), (x, W, D)]]
         for xc in AN.cross_girder_stations(inp):
             xa = min(max(xc - inp.cross_girder_width / 2, -e + 0.02), L + e - inp.cross_girder_width - 0.02)
+            xb, z0 = xa + inp.cross_girder_width, D - inp.cross_girder_depth
             for ya, yb in zip(xs[:-1], xs[1:]):
-                m.box(xa, xa + inp.cross_girder_width, ya + bw / 2, yb - bw / 2, D - inp.cross_girder_depth, D - t)
-        self.meshes = [(np.array(mm.v), np.array(mm.f), name, col)
-                       for mm, name, col in ((m, "Concrete", C_CONC), (k, "Kerbs", "#c2c2bd"), (wc, "Wearing coat", C_ASPH))]
+                a, b = ya + bw / 2, yb - bw / 2
+                cg.box(xa, xb, a, b, z0, t1)
+                E["cg"] += [frame_(xa, a, b, z0, t1), frame_(xb, a, b, z0, t1)] + [[(xa, y, z), (xb, y, z)] for y in (a, b) for z in (z0, t1)]
+        # (corners, faces, name, colour, see-through value, outline)
+        self.meshes = [(np.array(mm.v), np.array(mm.f), name, col, op, E.get(key))
+                       for mm, name, col, op, key in ((cg, "Cross girders", C_CONC, 1.0, "cg"), (gir, "Main girders", C_CONC, 0.30, "gir"),
+                                                      (k, "Kerbs", "#c2c2bd", 1.0, "kerb"), (slab, "Deck slab", C_CONC, 0.10, "slab"),
+                                                      (wc, "Wearing coat", C_ASPH, 0.20, None))]
         self.top = D + inp.wearing_coat
 
     # ------------------------------------------------------------- loading --
@@ -114,14 +136,17 @@ class Scene:
 
     # -------------------------------------------------------------- figure --
     def figure(self, loads, combo=None, place_index=0, x_front=None, limit=LIMITS[0], result="Bending moment",
-               reactions=True, impact=True, simulate=False, n_frames=30):
+               reactions=True, impact=True, simulate=False, n_frames=None, arrows=True):
         inp, G = self.inp, self.G
         L = inp.span
         uls = limit == LIMITS[1]
         gD, gS, gL = (1.35, inp.gamma_surfacing_uls, 1.5) if uls else (1.0, 1.0, 1.0)
         live_on = LOAD_LL in loads and combo is not None
+        self._loads_txt = [n for k, n in ((LOAD_DL, "self weight"), (LOAD_SIDL, "wearing coat, kerbs, railings")) if k in loads]
         if x_front is None and live_on:
             x_front = self.default_front(combo, place_index)
+        self.arrows, self.fleet = arrows, None
+        self.road = max(4.0, 0.18 * L) if live_on else 0.0                      # length of approach road drawn at each end
         base_F = np.zeros_like(self.F_dl)
         base_u = np.zeros_like(self.u_dl)
         if LOAD_DL in loads:
@@ -137,9 +162,11 @@ class Scene:
 
         if simulate and live_on:
             x0, x1 = self.crossing(combo, place_index)
-            xs_f = list(np.linspace(x0, x1, n_frames))
+            xs_f = list(np.linspace(x0, x1, n_frames or int(min(60, max(30, (x1 - x0) / 0.6)))))
         else:
             xs_f = [x_front]
+        if live_on:
+            self.fleet = VH.Fleet(self.placements(combo)[place_index], xs_f[0], xs_f[-1], -self.road, L + self.road)
         states = [state(xf) for xf in xs_f]
         key = {"Bending moment": "M", "Shear force": "V", "Deflection": "w"}.get(result)
         env = None
@@ -165,10 +192,14 @@ class Scene:
         if simulate and live_on:
             # without deformation the deck, dead loads and labels do not move: leave them out of the frames
             keep = [i for i, tr in enumerate(frames_data[0]) if exag > 0 or tr.meta != "static"]
+            for d in frames_data[1:]:                            # faces and colours of the vehicles never change: send them once
+                for i, tr in enumerate(d):
+                    if tr.meta == "vehicles":
+                        d[i] = go.Mesh3d(x=tr.x, y=tr.y, z=tr.z, meta="vehicles")
             fig.frames = [go.Frame(data=[d[i] for i in keep], traces=keep, name=f"{xf:.1f}",
                                    layout=go.Layout(annotations=[nt], scene=dict(annotations=sa)))
                           for d, xf, nt, sa in zip(frames_data, xs_f, notes, scene_ann)]
-            anim = {"frame": {"duration": 160, "redraw": True}, "mode": "immediate", "transition": {"duration": 0},
+            anim = {"frame": {"duration": 110, "redraw": True}, "mode": "immediate", "transition": {"duration": 0},
                     "fromcurrent": True}
             fig.update_layout(
                 updatemenus=[dict(type="buttons", direction="left", x=0.01, y=0.0, xanchor="left", yanchor="bottom",
@@ -184,13 +215,23 @@ class Scene:
                                           args=[[f"{xf:.1f}"], {"frame": {"duration": 0, "redraw": True},
                                                                 "mode": "immediate", "transition": {"duration": 0}}])
                                      for xf in xs_f])])
+        # fixed limits: the picture keeps its size while vehicles come and go, and ends where the approach road ends
+        W_, e_ = inp.overall_width / 2, inp.girder_end_projection
+        zlo = min(-1.7, zbase - max(0.0, float(env[0].max())) * dscale - 0.8 if key in ("M", "V") else -1.0 - (0.035 * L if exag else 0))
+        zhi = self.top + 5.4 + (1.8 if arrows and live_on else 0) if live_on else inp.girder_depth + 1.8
+        xr = [-self.road, L + self.road] if live_on else [-e_ - 1.0, L + e_ + 1.0]
+        yr = [-W_ - 1.2, W_ + 1.2]
+        # true proportions from the fixed limits (plotly's own "data" setting stretches the bridge when a long vehicle passes)
+        k = 4.4 / max(xr[1] - xr[0], 1.6 * (yr[1] - yr[0]))
+        fig.update_scenes(xaxis_range=xr, yaxis_range=yr, zaxis_range=[zlo, zhi], aspectmode="manual",
+                          aspectratio=dict(x=k * (xr[1] - xr[0]), y=k * (yr[1] - yr[0]), z=k * (zhi - zlo)))
         fig.update_layout(
             height=640, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="#ffffff", showlegend=True,
             legend=dict(orientation="h", x=0.01, y=0.13 if (simulate and live_on) else 0.0, yanchor="bottom",
                         bgcolor="rgba(255,255,255,0.8)", font=dict(size=11)),
-            scene=dict(aspectmode="data", bgcolor="#ffffff", xaxis=dict(visible=False), yaxis=dict(visible=False),
+            scene=dict(domain=dict(x=[0, 1], y=[0.12 if simulate and live_on else 0.04, 1]), bgcolor="#ffffff", xaxis=dict(visible=False), yaxis=dict(visible=False),
                        zaxis=dict(visible=False),
-                       camera=dict(eye=dict(x=-1.35, y=-1.6, z=0.45), center=dict(x=0, y=0, z=-0.12))),
+                       camera=dict(eye=dict(x=-1.43, y=-3.27, z=1.61), center=dict(x=0, y=0, z=-0.22))),
             uirevision="analysis")
         summary = self._summary(states, xs_f, simulate and live_on)
         return fig, summary
@@ -228,22 +269,24 @@ class Scene:
         out = []
         self._ann = []
         # concrete (deformed when showing deflection), coloured by deflection
-        for v, f, name, col in self.meshes:
+        for v, f, name, col, op, edges in self.meshes:
             dz = self._w(r, v[:, 0], v[:, 1])
             z = v[:, 2] - exag * dz
             kw = dict(color=col)
-            if key == "w" and name == "Concrete":
-                kw = dict(intensity=dz * 1000, colorscale=RAINBOW, cmin=0, cmax=float(env[0].max()),
-                          colorbar=dict(title=dict(text="Deflection<br>(mm)", side="top"), len=0.55, x=0.98,
-                                        thickness=14))
-            op = 1.0 if key in (None, "w") else 0.45
-            if name == "Wearing coat":
-                op = min(1.0, op + 0.3)
+            if key == "w" and name in ("Main girders", "Deck slab", "Cross girders"):
+                kw = dict(intensity=dz * 1000, colorscale=RAINBOW, cmin=0, cmax=float(env[0].max()), showscale=name == "Main girders",
+                          colorbar=dict(title=dict(text="Deflection<br>(mm)", side="top"), len=0.55, x=0.98, thickness=14))
+            if key == "w":
+                op = {"Main girders": 0.75, "Deck slab": 0.35, "Wearing coat": 0.10}.get(name, op)
             out.append(go.Mesh3d(x=v[:, 0], y=v[:, 1], z=z, i=f[:, 0], j=f[:, 1], k=f[:, 2], opacity=op, name=name,
-                                 flatshading=True, hoverinfo="skip", showlegend=name == "Concrete",
-                                 legendgroup="deck",
-                                 lighting=dict(ambient=0.6, diffuse=0.7, specular=0.05, roughness=0.9),
+                                 flatshading=True, hoverinfo="skip", showlegend=True, legendgroup=name,
+                                 lighting=dict(ambient=0.65, diffuse=0.65, specular=0.05, roughness=0.9),
                                  lightposition=dict(x=-2000, y=-3000, z=5000), meta="static", **kw))
+            if edges:
+                q = np.array([p for ln in edges for p in list(ln) + [(np.nan,) * 3]], float)
+                qz = q[:, 2] - exag * np.nan_to_num(self._w(r, np.nan_to_num(q[:, 0]), np.nan_to_num(q[:, 1]))) if exag else q[:, 2]
+                out.append(go.Scatter3d(x=q[:, 0], y=q[:, 1], z=qz, mode="lines", line=dict(color="#2f3439" if name == "Cross girders" else C_EDGE, width=5 if name == "Cross girders" else 2),
+                                        hoverinfo="skip", showlegend=False, legendgroup=name, meta="static"))
         # bearings
         b = _Mesh()
         for xb in (0.0, L):
@@ -256,12 +299,12 @@ class Scene:
                              meta="static"))
         # loads
         top = self.top
-        if LOAD_DL in loads:
+        if LOAD_DL in loads and self.arrows:
             pts = [(x, y, D) for x in np.linspace(L * 0.06, L * 0.94, 9) for y in inp.girder_positions()]
             out += self._arrows(pts, 0.9, C_DL, f"Self weight {self.dl_info['per_m'] * gD:.0f} kN/m"
                                 + (" ×1.35" if gD != 1 else ""), r, exag, "dl")
         n_before = len(out)
-        if LOAD_SIDL in loads:
+        if LOAD_SIDL in loads and self.arrows:
             ys = np.linspace(-inp.carriageway / 2 + 0.4, inp.carriageway / 2 - 0.4, 4)
             pts = [(x, y, top) for x in np.linspace(L * 0.1, L * 0.9, 6) for y in ys]
             pts += [(x, s * (W - inp.kerb_width / 2), D + inp.kerb_depth) for x in np.linspace(L * 0.1, L * 0.9, 6)
@@ -269,36 +312,40 @@ class Scene:
             out += self._arrows(pts, 0.55, C_SIDL, f"SIDL: wearing coat {self.sd_info['q_wc']:.2f} kN/m², kerbs "
                                 f"{self.sd_info['w_kerb']:.1f} + railing {self.sd_info['w_rail']:.1f} kN/m"
                                 + (f" ×{gS:g}" if gS != 1 else ""), r, exag, "sd")
-        for tr in out[n_before - (2 if LOAD_DL in loads else 0):]:
+        for tr in out[n_before - (2 if LOAD_DL in loads and self.arrows else 0):]:
             tr.meta = "static"
         if LOAD_LL in loads and combo is not None:
-            pm = _Mesh()
-            on = [p for p in patches if 0 <= p[0] <= L]
-            for xc, yc, bl, wl, P, v in patches:
-                x0, x1 = max(xc - bl / 2, -inp.girder_end_projection), min(xc + bl / 2, L + inp.girder_end_projection)
-                if x1 > x0:
-                    pm.box(x0, x1, yc - wl / 2, yc + wl / 2, top, top + (0.22 if v.kind == "tracked" else 0.12))
-            if pm.v:
-                pv, pf = np.array(pm.v), np.array(pm.f)
-                pz = pv[:, 2] - exag * self._w(r, pv[:, 0], pv[:, 1])
-            else:
-                pv = np.array([[L / 2, 0, D / 2]] * 3); pf = np.array([[0, 1, 2]]); pz = pv[:, 2]
-            out.append(go.Mesh3d(x=pv[:, 0], y=pv[:, 1], z=pz, i=pf[:, 0], j=pf[:, 1], k=pf[:, 2], color="#212529",
-                                 name="Wheels / tracks", hoverinfo="skip", showlegend=False, legendgroup="ll"))
-            Pm = max([p[4] for p in on], default=1)
-            pts = [(p[0], p[1], top + (0.22 if p[5].kind == "tracked" else 0.12)) for p in on]
-            lens = [0.5 + 1.3 * p[4] / Pm for p in on]
-            imp = f" incl. impact" if impact else ""
-            out += self._arrows(pts, lens if pts else 0, C_LL, f"{combo.name}{imp}"
-                                + (" ×1.5" if gL != 1 else "") + (f", ×{combo.reduction:g} (Table 8)"
-                                                                   if combo.reduction != 1 else ""), r, exag, "ll")
+            # approach road at both ends
+            rd = _Mesh()
+            for xa, xb in ((-self.road + 0.02, -inp.girder_end_projection - 0.03), (L + inp.girder_end_projection + 0.03, L + self.road - 0.02)):
+                rd.box(xa, xb, -W, W, top - 0.10, top - 0.01)
+            rv, rf = np.array(rd.v), np.array(rd.f)
+            out.append(go.Mesh3d(x=rv[:, 0], y=rv[:, 1], z=rv[:, 2], i=rf[:, 0], j=rf[:, 1], k=rf[:, 2], color="#aab0b6", opacity=0.10,
+                                 flatshading=True, name="Approach road", hoverinfo="skip", showlegend=False, meta="static"))
+            # the vehicles, wheels on the contact areas used in the analysis
+            sink = (lambda x, y: np.where((x < 0) | (x > L), 0.0, exag * self._w(r, x, y))) if exag else None
+            fl, on = self.fleet, [p for p in patches if 0 <= p[0] <= L]
+            if fl.ok:
+                P_ = fl.at(xf, sink).astype("float32")
+                out.append(go.Mesh3d(x=P_[:, 0], y=P_[:, 1], z=P_[:, 2] + top, i=fl.F[:, 0], j=fl.F[:, 1], k=fl.F[:, 2], facecolor=fl.C,
+                                     flatshading=True, name="Vehicle", hoverinfo="skip", showlegend=False, legendgroup="ll", meta="vehicles",
+                                     opacity=0.45 if self.arrows else 1.0,
+                                     lighting=dict(ambient=0.62, diffuse=0.75, specular=0.12, roughness=0.7, facenormalsepsilon=0),
+                                     lightposition=dict(x=-2000, y=-3000, z=5000)))
+            if self.arrows:
+                Pm = max([p[4] for p in on], default=1)
+                imp = f" incl. impact" if impact else ""
+                out += self._arrows([(p[0], p[1], top) for p in on], [3.6 + 1.5 * p[4] / Pm for p in on] if on else 0, C_LL,
+                                    f"{combo.name}{imp}" + (" ×1.5" if gL != 1 else "")
+                                    + (f", ×{combo.reduction:g} (Table 8)" if combo.reduction != 1 else ""), r, exag, "ll")
             # vehicle labels
             tx, ty, tz, tt = [], [], [], []
-            for v, y0 in group or []:
-                xs_v = [p[0] for p in on if p[5] is v]
+            for k_, (v, y0) in enumerate(group or []):
+                mine = [p for p in on if p[5] is v and y0 - 0.01 <= p[1] <= y0 + v.width + 0.01]      # this lane only
+                xs_v = [p[0] for p in mine]
                 if xs_v:
-                    P_on = sum(p[4] for p in on if p[5] is v)
-                    tx.append(np.mean(xs_v)); ty.append(y0 + v.width / 2); tz.append(top + 2.2)
+                    P_on = sum(p[4] for p in mine)
+                    tx.append(np.mean(xs_v) + 5.0 * (k_ - (len(group) - 1) / 2)); ty.append(y0 + v.width / 2); tz.append(top + fl.height.get(id(v), 2.2) + (2.2 if self.arrows else 1.0))
                     tt.append(f"<b>{v.name}</b><br>{P_on:.0f} kN on span")
             self._label(tx, ty, tz, tt, C_LL, 13)
         # result diagrams
@@ -374,8 +421,8 @@ class Scene:
             self._label(rx, ry, rz, rt, C_R, 11)
         # girder names and support labels
         e = inp.girder_end_projection
-        out.append(go.Scatter3d(x=[-e - 0.5] * inp.n_girders + [0, L], y=list(inp.girder_positions()) + [-W - 0.9] * 2,
-                                z=[D / 2] * inp.n_girders + [0, 0], text=names + ["Support A", "Support B"],
+        out.append(go.Scatter3d(x=[-e - 0.5] * inp.n_girders + [-0.15 * L, 1.15 * L], y=list(inp.girder_positions()) + [inp.girder_positions()[0]] * 2,
+                                z=[D / 2] * inp.n_girders + [-1.1, -1.1], text=names + ["Support A", "Support B"],
                                 mode="text", textfont=dict(size=11, color="#495057"), hoverinfo="skip",
                                 showlegend=False, meta="static"))
         return out
@@ -391,6 +438,8 @@ class Scene:
         txt = [f"<b>{limit.split(' (')[0]}</b>"]
         if st_[0] is not None:
             txt.append(f"{combo.name}, front axle at {xf:.1f} m")
+        if self._loads_txt:
+            txt.append("Also acting: " + ", ".join(self._loads_txt))
         if key == "M":
             txt.append("Max moment " + ", ".join(f"G{j + 1} {m.max():.0f}" for j, m in enumerate(r['M'])) + " kN·m")
         elif key == "V":

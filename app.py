@@ -40,6 +40,7 @@ st.markdown("""
 <style>
 .block-container {padding-top: 2rem; max-width: 1250px;}
 div[data-testid="stMetricValue"] {font-size: 1.55rem;}
+button[role="tab"], [data-testid="stTab"], button[role="tab"] p, [data-testid="stTab"] p {font-weight: 700 !important;}
 .pill {display:inline-block;padding:2px 10px;border-radius:999px;font-size:.8rem;margin-right:6px;}
 .pill-ok {background:#e6f4ea;color:#137333;} .pill-bad {background:#fce8e6;color:#a50e0e;}
 .pill-info {background:#e8f0fe;color:#174ea6;}
@@ -286,7 +287,10 @@ with tabs["Overview"]:
         with l3:
             impact = st.checkbox("Include impact (Cl. 208)", value=True, key="ov_impact")
             ov_react = st.checkbox("Show bearing reactions", value=True, key="ov_react")
-        mode = st.radio("Vehicle", ["Stand at one position", "Simulate the vehicle crossing the bridge"],
+            ov_arrows = st.checkbox("Show load arrows", value=False, key="ov_arrows",
+                                    help="Draws every load as arrows and makes the vehicles see-through. "
+                                         "The loads act in the analysis whether or not the arrows are shown.")
+        mode = st.radio("Vehicle", ["Simulate the vehicle crossing the bridge", "Stand at one position"],
                         horizontal=True, key="ov_mode")
         simulate = mode.startswith("Simulate")
         if not simulate:
@@ -295,18 +299,21 @@ with tabs["Overview"]:
                            float(round(min(scene.default_front(combo, place), x1_), 1)), 0.1, key="ov_x")
     else:
         ov_react = st.checkbox("Show bearing reactions", value=True, key="ov_react2")
+        ov_arrows = True
     if not ov_loads:
         st.info("Switch on at least one load to see the analysis.")
     else:
         with st.spinner("Analysing..."):
             fig_ov, summ = scene.figure(set(ov_loads), combo, place, xf, ov_limit, ov_result, ov_react, impact,
-                                        simulate)
+                                        simulate, arrows=ov_arrows)
         st.plotly_chart(fig_ov, width="stretch", config={"displaylogo": False})
         st.caption("Grillage analysis: girders as T-beams, cross girders and slab strips as transverse members, "
                    "girders simply supported on the bearings. Moments are drawn on the tension side below each "
                    "girder; hover a diagram to read values along the span. "
                    + ("Press Play to run the vehicle across; the dashed line is the envelope of the whole crossing. "
                       if simulate else "")
+                   + ("Wheels and tracks stand exactly where the analysis puts the IRC 6 loads; the bodies are pictures only. "
+                      if combo is not None else "")
                    + "Drag to rotate, scroll to zoom.")
         st.markdown("##### Results for " + ("the whole crossing (largest value at any vehicle position)"
                                             if simulate else "this loading"))
