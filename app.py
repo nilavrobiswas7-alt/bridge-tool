@@ -387,8 +387,8 @@ with tabs["3D model"]:
         return ([(s_.no, s_.title, DRF.to_svg(s_)) for s_ in shs], DRF.to_pdf(shs, "Shop drawings, " + (_inp.name or "bridge")), DRF.to_dxf(shs))
 
     key_dw = repr(used)
-    st.markdown("Eight sheets: general arrangement, girder elevation with bar lengths, girder sections, deck slab, cross girder, 3D views of the "
-                "concrete, 3D views of the reinforcement, and the bar bending schedule with notes. They follow the inputs in the sidebar.")
+    st.markdown("Ten sheets, in building order: general arrangement (1, 2), deck slab (3, 4), main girder (5, 6, 7), cross girder (8, 9), and the "
+                "bar bending schedule with notes (10). Each 3D view of the bars stands beside the section of the same part. They follow the inputs in the sidebar.")
     if st.button("Make the shop drawings", type="primary", help="Takes some seconds. Press again after changing an input."):
         st.session_state["drawn_for"] = key_dw
     if st.session_state.get("drawn_for") not in (None, key_dw):

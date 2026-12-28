@@ -131,15 +131,67 @@ class Sheet:
         for i, t in enumerate(s.split("\n")):
             self.text(x + (3 if side == "r" else -3), y - i * h * 1.6, t, h, "l" if side == "r" else "r", layer=layer)
 
-    def view_title(self, x, y, s, scale=None):
-        w = max(text_width(s, 4, True), 30)
-        self.text(x, y, s, 4, "m", bold=True)
-        self.line([(x - w / 2 - 2, y - 3.6), (x + w / 2 + 2, y - 3.6)], "TEXT", w=0.5)
-        if scale:
-            t = f"SCALE 1 : {scale:g}" if not isinstance(scale, str) else scale
-            self.text(x, y - 6.6, t, 2.5, "m")
-            if t not in self.scales and t.startswith("SCALE"):
-                self.scales.append(t)
+    def view_title(self, x, y, s, scale=None, ref=None, src=None):
+        """Title as on a Revit sheet: bubble with view number over sheet number, title on a line, scale below.
+        src says on which view the cut or the detail box is marked."""
+        t = (f"SCALE 1 : {scale:g}" if not isinstance(scale, str) else scale) if scale else ""
+        sub = t + (f"      TAKEN FROM {src}" if src else "")
+        w = max(text_width(s, 4, True), text_width(sub, 2.5)) + 3
+        r = 5.5 if ref else 0
+        a = x - w / 2 + r
+        self.line([(a - (0 if ref else 2), y - 3.6), (a + w, y - 3.6)], "TEXT", w=0.5)
+        self.text(a + 1.5, y, s, 4, bold=True)
+        self.text(a + 1.5, y - 6.8, sub, 2.5)
+        if ref:
+            self.bubble(a - r, y - 3.6, ref, r)
+            self.__dict__.setdefault("views", []).append(tuple(ref))
+
+    def bubble(self, x, y, ref, r=4.6):
+        """View number over sheet number."""
+        self.circle(x, y, r, "TEXT", fill="#ffffff", w=0.35)
+        self.line([(x - r, y), (x + r, y)], "TEXT", w=0.25)
+        self.text(x, y + r * 0.46, str(ref[0]), r * 0.56, "m", bold=True)
+        self.text(x, y - r * 0.46, str(ref[1]), r * 0.5, "m")
+
+    def section_head(self, x, y, look, ref, r=4.6):
+        """Section head: the black pointer shows the direction of view."""
+        dx, dy = look
+        k = r * 1.42
+        self.line([(x + dx * k, y + dy * k), (x - dy * k, y + dx * k), (x + dy * k, y - dx * k)], "TEXT", close=True, fill="#111111", w=0.1)
+        self.bubble(x, y, ref, r)
+        self.__dict__.setdefault("refs", []).append(tuple(ref))
+
+    def section_line(self, p, q, look, ref, tail=5.0, heads=1):
+        """Cutting line from p to q with a head at p (and at q if heads=2), else a tail showing the direction at q."""
+        d = math.hypot(q[0] - p[0], q[1] - p[1])
+        ux, uy = (q[0] - p[0]) / d, (q[1] - p[1]) / d
+        self.line([p, q], "TEXT", w=0.22, dash=(9, 1.5, 1.5, 1.5))
+        self.line([(p[0] + ux * 4.6, p[1] + uy * 4.6), (p[0] + ux * 10, p[1] + uy * 10)], "TEXT", w=0.7)
+        self.section_head(p[0], p[1], look, ref)
+        if heads == 2:
+            self.section_head(q[0], q[1], look, ref)
+        else:
+            self.line([(q[0] - ux * 5, q[1] - uy * 5), q, (q[0] + look[0] * tail, q[1] + look[1] * tail)], "TEXT", w=0.7)
+
+    def detail_box(self, x0, y0, x1, y1, bx, by, ref, c=2.0):
+        """Dashed box with cut corners round the part shown in another view, and its bubble at (bx, by)."""
+        P = [(x0 + c, y0), (x1 - c, y0), (x1, y0 + c), (x1, y1 - c), (x1 - c, y1), (x0 + c, y1), (x0, y1 - c), (x0, y0 + c)]
+        self.line(P, "TEXT", w=0.35, dash=(3, 1.2), close=True)
+        ex, ey = min(max(bx, x0), x1), min(max(by, y0), y1)
+        d = math.hypot(bx - ex, by - ey)
+        if d > 4.6:
+            self.line([(ex, ey), (bx + (ex - bx) * 4.6 / d, by + (ey - by) * 4.6 / d)], "TEXT", w=0.25)
+        self.bubble(bx, by, ref)
+        self.__dict__.setdefault("refs", []).append(tuple(ref))
+
+    def break_line(self, p, q, ext=3.0, z=1.8):
+        """Break line: a straight line running past the member with a zigzag in the middle. The member continues."""
+        d = math.hypot(q[0] - p[0], q[1] - p[1]) or 1
+        ux, uy = (q[0] - p[0]) / d, (q[1] - p[1]) / d
+        mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+        z = min(z, d / 5 + 0.6)
+        at = lambda a, b: (mx + ux * a - uy * b, my + uy * a + ux * b)
+        self.line([at(-d / 2 - ext, 0), at(-z, 0), at(-z / 2, 2 * z), at(z / 2, -2 * z), at(z, 0), at(d / 2 + ext, 0)], "TEXT", w=0.2)
 
     def table(self, x, y, widths, rows, h=2.3, rh=5.2, head=True):
         """Table with its top left corner at (x, y). Cells: text, centred unless they start with '<'. Returns bottom y."""
@@ -336,21 +388,25 @@ class Iso:
         self.f = np.array([math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), -math.sin(e)])      # into the picture
         self.r = np.array([math.sin(a), -math.cos(a), 0.0])
         self.u = np.cross(self.r, self.f)
-        self.faces, self.edges, self.segs = [], [], []
+        self.faces, self.edges, self.segs, self.glass = [], [], [], []
 
-    def prism(self, poly, x0, x1, color, axis="x", edges=True):
-        """Polygon (y, z) from x0 to x1 (axis 'x'), or polygon (x, z) from y0 to y1 (axis 'y'). May be non-convex."""
+    def prism(self, poly, x0, x1, color, axis="x", edges=True, alpha=None, caps=(True, True), pen=None):
+        """Polygon (y, z) from x0 to x1 (axis 'x'), or polygon (x, z) from y0 to y1 (axis 'y'). May be non-convex.
+        alpha: transparent (0 to 1), for concrete with bars inside. caps: end faces wanted. pen: (layer, width) of its edges."""
         P = (lambda q, s: (s, q[0], q[1])) if axis == "x" else (lambda q, s: (q[0], s, q[1]))
         A, B = [P(q, x0) for q in poly], [P(q, x1) for q in poly]
-        self.faces += [(A, color), (B, color)]
+        put = (lambda f, k=1.0: self.faces.append((f, color))) if alpha is None else (lambda f, k=1.0: self.glass.append((f, color, min(1, alpha * k))))
+        for f, c in ((A, caps[0]), (B, caps[1])):
+            if c:
+                put(f, 1.6)
         n = len(poly)
         for i in range(n):
-            self.faces.append(([A[i], A[(i + 1) % n], B[(i + 1) % n], B[i]], color))
+            put([A[i], A[(i + 1) % n], B[(i + 1) % n], B[i]])
             if edges:
-                self.edges += [(A[i], A[(i + 1) % n]), (B[i], B[(i + 1) % n]), (A[i], B[i])]
+                self.edges += [(A[i], A[(i + 1) % n], pen)] * bool(caps[0]) + [(B[i], B[(i + 1) % n], pen)] * bool(caps[1]) + [(A[i], B[i], pen)]
 
-    def box(self, x0, x1, y0, y1, z0, z1, color, edges=True):
-        self.prism([(y0, z0), (y1, z0), (y1, z1), (y0, z1)], x0, x1, color, edges=edges)
+    def box(self, x0, x1, y0, y1, z0, z1, color, edges=True, **k):
+        self.prism([(y0, z0), (y1, z0), (y1, z1), (y0, z1)], x0, x1, color, edges=edges, **k)
 
     def bar(self, pts, dia, color):
         for p, q in zip(pts[:-1], pts[1:]):
@@ -364,7 +420,7 @@ class Iso:
         """Draw into the box (x, y, w, h) of the sheet, as large as fits. Visible edges are vector lines."""
         np = self.np
         from PIL import Image, ImageDraw
-        pts = [p for f, _ in self.faces for p in f] + [p for s in self.segs for p in s[:2]] + [p for e in self.edges for p in e]
+        pts = [p for f in self.faces + self.glass for p in f[0]] + [p for s in self.segs for p in s[:2]] + [p for e in self.edges for p in e[:2]]
         U = np.array([self._uv(p) for p in pts])
         u0, u1, v0, v1 = U[:, 0].min(), U[:, 0].max(), U[:, 1].min(), U[:, 1].max()
         k = min(w / (u1 - u0), h / (v1 - v0))                             # sheet mm per metre
@@ -379,7 +435,9 @@ class Iso:
         scr = lambda U_: ((ox + U_[0] * k - X0) * px, NH - (oy + U_[1] * k - Y0) * px)
         light = np.array([-0.35, -0.75, 0.9]); light /= np.linalg.norm(light)
 
-        def paint(poly2, depth, rgb):
+        Zg = np.full((NH, NW), 1e9, dtype=np.float32) if self.glass else None      # nearest transparent face
+
+        def paint(poly2, depth, rgb, alpha=None):
             xs, ys = [q[0] for q in poly2], [q[1] for q in poly2]
             a, b = max(0, int(min(xs))), min(NW, int(max(xs)) + 2)
             c, d = max(0, int(min(ys))), min(NH, int(max(ys)) + 2)
@@ -390,19 +448,24 @@ class Iso:
             da, db, dc = depth
             z = (da * (np.arange(a, b, dtype=np.float32) + 0.5)[None, :] + db * (np.arange(c, d, dtype=np.float32) + 0.5)[:, None] + dc)
             m = m & (z < Z[c:d, a:b])
-            Z[c:d, a:b][m] = z[m]; C[c:d, a:b][m] = rgb
-        for f, col in self.faces:
+            if alpha is None:
+                Z[c:d, a:b][m] = z[m]; C[c:d, a:b][m] = rgb
+            else:
+                w_ = C[c:d, a:b]; w_[m] = (w_[m] * (1 - alpha) + rgb * alpha).astype(np.uint8)
+                g_ = Zg[c:d, a:b]; g_[m] = np.minimum(g_[m], z[m])
+
+        def flat(f, col, alpha=None):
             P = np.array(f, float)
             nrm = np.zeros(3)
             for i in range(len(P)):
                 nrm += np.cross(P[i], P[(i + 1) % len(P)])
             ln = np.linalg.norm(nrm)
             if ln < 1e-12:
-                continue
+                return
             nrm /= ln
             c_ = float(nrm @ self.f)
             if abs(c_) < 1e-6:
-                continue
+                return
             if c_ > 0:
                 nrm = -nrm
             uvd = [self._uv(p) for p in P]
@@ -414,7 +477,9 @@ class Iso:
             A_, B_ = -nr / nf * ku, -nu / nf * kv
             C_ = (d0 - nr * uz - nu * vz) / nf
             shade = 0.62 + 0.42 * max(0.0, float(nrm @ (light if self.f[2] < 0 else light * np.array([1, 1, -0.6]))))
-            paint(S, (A_, B_, C_), np.clip(np.array(_rgb(col)) * 255 * shade, 0, 255).astype(np.uint8))
+            paint(S, (A_, B_, C_), np.clip(np.array(_rgb(col)) * 255 * shade, 0, 255).astype(np.uint8), alpha)
+        for f, col in self.faces:
+            flat(f, col)
         short = []
         for p, q, r_, col in self.segs:                                  # short pieces: small windows, much faster
             p, q = np.array(p, float), np.array(q, float)
@@ -451,29 +516,39 @@ class Iso:
             v = (0.45 + 0.6 * np.clip(0.45 * off + 0.89 * hgt, 0, 1))[m][:, None]
             hi = (np.clip(0.45 * off + 0.89 * hgt, 0, 1)[m][:, None]) ** 18 * 90
             C[d0_:d1_, c0:c1][m] = np.clip(base * v + hi, 0, 255).astype(np.uint8)
+        for f, col, al in self.glass:
+            flat(f, col, al)
         im = Image.fromarray(C).resize((NW // ss, NH // ss), Image.BOX)
         sh.image(X0, Y0, NW / px, NH / px, im)
         # visible parts of the edges, tested against the depth buffer
         dx_only = sh.__dict__.setdefault("dxf_only", [])
-        for p, q in self.edges:
+        for p, q, pen in self.edges:
             p, q = np.array(p, float), np.array(q, float)
+            lay_, wd_ = pen or (edge_layer, edge_w)
             n = max(2, int(np.linalg.norm(q - p) * k / 0.6))
-            vis, run = [], []
+            vis, run, back = [], [], False
             for i in range(n + 1):
                 pt = p + (q - p) * i / n
                 uv = self._uv(pt); sx, sy = scr(uv)
                 ix, iy = int(sx), int(sy)
                 win = Z[max(0, iy - 2):iy + 3, max(0, ix - 2):ix + 3]
                 ok = win.size == 0 or uv[2] <= float(win.max()) + 0.012
+                bk = False
+                if ok and Zg is not None:                                # behind a transparent face: thin dashed
+                    wg = Zg[max(0, iy - 2):iy + 3, max(0, ix - 2):ix + 3]
+                    bk = wg.size > 0 and uv[2] > float(wg.max()) + 0.012
+                if run and bk != back:
+                    vis.append((run, back)); run = [run[-1]]
+                back = bk
                 if ok:
                     run.append(self.at(pt))
                 elif run:
-                    vis.append(run); run = []
+                    vis.append((run, back)); run = []
             if run:
-                vis.append(run)
-            for r in vis:
+                vis.append((run, back))
+            for r, bk in vis:
                 if len(r) > 1:
-                    sh.line([r[0], r[-1]], edge_layer, w=edge_w, dash=())
+                    sh.line([r[0], r[-1]], "HIDDEN" if bk else lay_, w=min(0.13, wd_) if bk else wd_, dash=(1.6, 1.0) if bk else ())
         for p, q, r_, col in self.segs:                                  # bars as centre lines in the DXF
             lay = next((l for l, v in LAYERS.items() if v[0] == col and l.startswith("RB")), "THIN")
             dx_only.append(("L", [self.at(p), self.at(q)], lay, 0.2, (), False, None, True))
