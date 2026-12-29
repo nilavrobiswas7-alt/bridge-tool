@@ -14,13 +14,15 @@ try:
     from . import analysis as AN
     from . import liveload as LL
     from . import vehicles3d as VH
+    from . import barrier as BR
 except ImportError:
     import analysis as AN
     import liveload as LL
     import vehicles3d as VH
+    import barrier as BR
 
 LOAD_DL = "Self weight (DL)"
-LOAD_SIDL = "Wearing coat, kerbs, railings (SIDL)"
+LOAD_SIDL = "Wearing coat, crash barriers (SIDL)"
 LOAD_LL = "Live load"
 LOADS = [LOAD_DL, LOAD_SIDL, LOAD_LL]
 RESULTS = ["None", "Bending moment", "Shear force", "Deflection"]
@@ -82,8 +84,8 @@ class Scene:
             for y in xs:
                 gir.box(xa, xb, y - bw / 2, y + bw / 2, 0, t1)
             for s in (-1, 1):
-                y0, y1 = (-W, -W + inp.kerb_width) if s < 0 else (W - inp.kerb_width, W)
-                k.box(xa, xb, y0, y1, D + 0.005, D + inp.kerb_depth)
+                for part in BR.convex_parts(inp):
+                    k.prism([(s * (W - u), D + 0.005 + z) for u, z in part], xa, xb)
             wc.box(xa, xb, -inp.carriageway / 2, inp.carriageway / 2, D + 0.005, D + inp.wearing_coat)
         E = {"slab": [], "gir": [], "cg": [], "kerb": []}        # outlines, so that every member stands out
         along = lambda y, z: [(x, y, z) for x in xst]
@@ -91,9 +93,11 @@ class Scene:
         for y in xs:
             E["gir"] += [along(y + a, z) for a in (-bw / 2, bw / 2) for z in (0, t1)] + [frame_(x, y - bw / 2, y + bw / 2, 0, t1) for x in (-e, L + e)]
         for s in (-1, 1):
-            y0, y1 = s * W, s * (W - inp.kerb_width)
-            zk = D + inp.kerb_depth
-            E["kerb"] += [along(y0, zk), along(y1, zk), along(y1, D + inp.wearing_coat)] + [frame_(x, y0, y1, D, zk) for x in (-e, L + e)]
+            y0 = s * W
+            pr = [(s * (W - u), D + z) for u, z in BR.profile(inp)]
+            E["kerb"] += [along(y, z) for y, z in pr[1:]] + [[(x, y, z) for y, z in pr + pr[:1]] for x in (-e, L + e)]
+            n_, Lp_ = BR.panels(inp)
+            E["kerb"] += [[(-e + i * Lp_, y, max(z, D + inp.wearing_coat + 0.025)) for y, z in pr + pr[:1]] for i in range(1, n_)]   # panel joints
             E["slab"] += [along(y0, D - t), along(y0, D)]
         for x in (-e, L + e):
             E["slab"] += [[(x, -W, D), (x, -W, D - t), (x, yl, D - t0), (x, yr, D - t0), (x, W, D - t), (x, W, D)]]
@@ -107,7 +111,7 @@ class Scene:
         # (corners, faces, name, colour, see-through value, outline)
         self.meshes = [(np.array(mm.v), np.array(mm.f), name, col, op, E.get(key))
                        for mm, name, col, op, key in ((cg, "Cross girders", C_CONC, 1.0, "cg"), (gir, "Main girders", C_CONC, 0.30, "gir"),
-                                                      (k, "Kerbs", "#c2c2bd", 1.0, "kerb"), (slab, "Deck slab", C_CONC, 0.10, "slab"),
+                                                      (k, "Crash barriers", "#c2c2bd", 0.55, "kerb"), (slab, "Deck slab", C_CONC, 0.10, "slab"),
                                                       (wc, "Wearing coat", C_ASPH, 0.20, None))]
         self.top = D + inp.wearing_coat
 
@@ -142,7 +146,7 @@ class Scene:
         uls = limit == LIMITS[1]
         gD, gS, gL = (1.35, inp.gamma_surfacing_uls, 1.5) if uls else (1.0, 1.0, 1.0)
         live_on = LOAD_LL in loads and combo is not None
-        self._loads_txt = [n for k, n in ((LOAD_DL, "self weight"), (LOAD_SIDL, "wearing coat, kerbs, railings")) if k in loads]
+        self._loads_txt = [n for k, n in ((LOAD_DL, "self weight"), (LOAD_SIDL, "wearing coat, crash barriers")) if k in loads]
         if x_front is None and live_on:
             x_front = self.default_front(combo, place_index)
         self.arrows, self.fleet = arrows, None
@@ -307,10 +311,10 @@ class Scene:
         if LOAD_SIDL in loads and self.arrows:
             ys = np.linspace(-inp.carriageway / 2 + 0.4, inp.carriageway / 2 - 0.4, 4)
             pts = [(x, y, top) for x in np.linspace(L * 0.1, L * 0.9, 6) for y in ys]
-            pts += [(x, s * (W - inp.kerb_width / 2), D + inp.kerb_depth) for x in np.linspace(L * 0.1, L * 0.9, 6)
+            pts += [(x, s * (W - inp.edge_cg), D + inp.edge_height) for x in np.linspace(L * 0.1, L * 0.9, 6)
                     for s in (-1, 1)]
-            out += self._arrows(pts, 0.55, C_SIDL, f"SIDL: wearing coat {self.sd_info['q_wc']:.2f} kN/m², kerbs "
-                                f"{self.sd_info['w_kerb']:.1f} + railing {self.sd_info['w_rail']:.1f} kN/m"
+            out += self._arrows(pts, 0.55, C_SIDL, f"SIDL: wearing coat {self.sd_info['q_wc']:.2f} kN/m², crash barriers "
+                                f"{self.sd_info['w_edge']:.1f} kN/m each"
                                 + (f" ×{gS:g}" if gS != 1 else ""), r, exag, "sd")
         for tr in out[n_before - (2 if LOAD_DL in loads and self.arrows else 0):]:
             tr.meta = "static"

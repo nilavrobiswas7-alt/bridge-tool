@@ -10,6 +10,7 @@ import irc
 import clauses as C
 from pigeaud import pigeaud
 import liveload as LL
+import barrier as BR
 
 AA = irc.CLASS_AA_TRACKED
 F = irc.LOAD_FACTORS_ULS
@@ -214,19 +215,18 @@ def design_cantilever(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     t, wc, gc = inp.slab_thickness, inp.wearing_coat, inp.gamma_concrete
     lc = log.add(S, "Cantilever length from girder face", "l_c", inp.overhang - inp.girder_width / 2, "m",
                  r"l_c = \text{overhang} - b_w/2")
-    p = log.add(S, "Carriageway part of the cantilever", "l_{cw}", lc - inp.kerb_width, "m", r"l_{cw} = l_c - b_k")
+    p = log.add(S, "Carriageway part of the cantilever", "l_{cw}", lc - inp.edge_width, "m", r"l_{cw} = l_c - b_k")
     # dead load per metre run
     t0 = inp.cantilever_root_thickness
     M_s = gc * (t0 * lc ** 2 / 2 + (t - t0) * lc ** 2 / 3)          # tapers from t0 at the girder to t at the edge
-    M_k = inp.kerb_depth * inp.kerb_width * gc * (lc - inp.kerb_width / 2)
-    M_r = inp.railing_load * (lc - inp.kerb_width / 2)
+    M_k = inp.edge_weight * (lc - inp.edge_cg)
     M_w = wc * inp.gamma_wc * p ** 2 / 2
-    MD = log.add(S, "Dead load moment at girder face", "M_{D,c}", M_s + M_k + M_r + M_w, "kN·m/m",
-                 r"M_D = M_{slab} + W_k (l_c - \tfrac{b_k}{2}) + g_{rl} (l_c - \tfrac{b_k}{2}) + g_{wc} \tfrac{l_{cw}^2}{2}",
-                 C.ref("unit_weights"), f"Slab {M_s:.2f}, kerb {M_k:.2f}, railing {M_r:.2f}, surfacing {M_w:.2f} kN·m/m")
+    MD = log.add(S, "Dead load moment at girder face", "M_{D,c}", M_s + M_k + M_w, "kN·m/m",
+                 r"M_D = M_{slab} + w_e (l_c - u_e) + g_{wc} \tfrac{l_{cw}^2}{2}",
+                 C.ref("unit_weights"), f"Slab {M_s:.2f}, {inp.edge_name} {M_k:.2f}, surfacing {M_w:.2f} kN·m/m")
     MDw = log.add(S, "Part of M_D,c from surfacing", "M_{D,c,wc}", M_w, "kN·m/m")
     VD = log.add(S, "Dead load shear at girder face", "V_{D,c}",
-                 gc * lc * (t0 + t) / 2 + inp.kerb_depth * inp.kerb_width * gc + inp.railing_load + wc * inp.gamma_wc * p, "kN/m")
+                 gc * lc * (t0 + t) / 2 + inp.edge_weight + wc * inp.gamma_wc * p, "kN/m")
     VDw = wc * inp.gamma_wc * p
     # live load: each vehicle at its least clearance from the kerb
     cases = []
@@ -237,8 +237,8 @@ def design_cantilever(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
         cases.append({"key": key, "name": v.name, "M": (1 + I) * M0, "V": (1 + I) * V0, "a": a, "I": I})
         log.add(S, f"LL moment: {v.name}", f"M_{{L,c}}[{key}]", (1 + I) * M0, "kN·m/m",
                 r"M = (1+I)\frac{P\,a}{b_{eff}},\ b_{eff} = 1.2a + b_1", C.ref("cantilever_width"),
-                (f"Outer wheel/track {v.kerb:g} m from the kerb; load centre {a:.2f} m from the girder face; I = {I:.2f}"
-                 if a is not None else f"With {v.kerb:g} m kerb clearance the vehicle does not reach the cantilever."))
+                (f"Outer wheel/track {v.kerb:g} m from the {inp.edge_name}; load centre {a:.2f} m from the girder face; I = {I:.2f}"
+                 if a is not None else f"With {v.kerb:g} m clearance the vehicle does not reach the cantilever."))
     gm = max(cases, key=lambda c: c["M"])
     gvc = max(cases, key=lambda c: c["V"])
     ML = log.add(S, "LL moment (governing)", "M_{L,c}", gm["M"], "kN·m/m", "", "",
@@ -264,8 +264,15 @@ def design_cantilever(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     Ast_i = log.add(S, "Top steel over interior girders", "A_{st,top}", slab["Ast"], "mm²/m", "", "",
                     "Continuous slab: support moment taken equal to the span moment (0.8 continuity factor both ways)")
     need = max(Ast_c, Ast_i) if ok_depth else Ast_i
+    barrier = inp.edge == "barrier"
+    acc = BR.impact_on_slab(inp, {"lc": lc, "MD": MD, "ML": ML}, log) if barrier and ok_depth else []
+    for q in acc:                                                # a vehicle hitting the barrier pulls the slab edge upwards and outwards
+        if q["As"] == q["As"]:
+            need = max(need, q["As"])
+        else:
+            log.warn(f"Cantilever slab: too thin {q['name']} for the vehicle impact on the crash barrier. Increase the slab thickness.")
     ab = bar_area(inp.slab_bar_mm)
-    s = min(math.floor(1000 * ab / need / 10) * 10, 250)
+    s = min(math.floor(1000 * ab / need / 10) * 10, 200 if barrier else 250)     # barrier bars stand beside these bars, ≤ 200 mm
     As_prov = log.add(S, "Top steel provided over the outer girder", "A_{s,c,prov}", 1000 * ab / s, "mm²/m", "", "",
                       f"{inp.slab_bar_mm:.0f} mm bars at {s:.0f} mm")
     As_main = 1000 * ab / slab["spacing"]                        # bottom main steel provided at mid-span
@@ -288,7 +295,7 @@ def design_cantilever(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
     return {"lc": lc, "p": p, "MD": MD, "ML": ML, "VD": VD, "VL": VL, "Mu": Mu, "Vu": Vu, "d": d, "Ast": Ast_c,
             "Ast_top_int": Ast_i, "spacing": s, "spacing_int": s_i, "As_prov": As_prov, "VRdc": VRdc,
             "deflection": dfl, "deflection_limit": dlim, "cases": cases, "gov": gm["name"], "ok_depth": ok_depth,
-            "t0": t0}
+            "t0": t0, "acc": acc}
 
 
 # ===================================================== 2. Main girders ======
@@ -388,7 +395,7 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
         log.add(S, f"LL moment, outer girder: {nm}", f"M_{{L,A}}[{c.name}]", best["Mo"][0], "kN·m",
                 r"M = \sum (1+I)\,M_0\,\left(\tfrac{1}{n} + \tfrac{e\,x_A}{\sum x^2}\right)",
                 "Courbon's method; " + LL.VEHICLES[c.vehicles[0]].ref,
-                "Vehicles packed towards the kerb nearest the girder; " + "; ".join(
+                "Vehicles packed towards the deck edge nearest the girder; " + "; ".join(
                     f"{LL.VEHICLES[k].name}: M0 = {vdata[k]['M0']:.0f} kN·m, I = {vdata[k]['I']:.3f}" for k in dict.fromkeys(c.vehicles)))
         log.add(S, f"LL moment, inner girder: {nm}", f"M_{{L,B}}[{c.name}]", best["Mi"][0], "kN·m")
         log.add(S, f"LL shear, outer girder: {nm}", f"V_{{L,A}}[{c.name}]", best["Vo"][0], "kN",
@@ -400,7 +407,7 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
         v, y0 = gM["Mo"][1][0]
         yc = y0 + sum(yy * f for yy, _, f in v.lines) / sum(f for _, _, f in v.lines)
         log.add(S, f"Eccentricity of {v.name}", "e", abs(yc), "m", "", v.ref,
-                f"Vehicle kept {v.kerb:g} m from the kerb for maximum eccentricity")
+                f"Vehicle kept {v.kerb:g} m from the {inp.edge_name} for maximum eccentricity")
         log.add(S, "Courbon factor, outer girder", "R_A", 1 / n + yc * xs[0] / sx2, "× W",
                 r"R_i = W\left[\tfrac{1}{n} + \tfrac{e\,x_i}{\sum x^2}\right]", "Courbon's method")
         log.add(S, "Courbon factor, inner girder", "R_B", max(1 / n + yc * x / sx2 for x in xs[1:-1]), "× W")
@@ -420,12 +427,12 @@ def design_girders(inp: BridgeInput, log: CalcLog, slab: dict) -> dict:
 
     # --- Dead load ----------------------------------------------------------
     gc = inp.gamma_concrete
-    c = inp.overhang - inp.kerb_width - inp.girder_width / 2   # clear slab beyond rib face
-    side = (inp.railing_load + inp.wearing_coat * c * inp.gamma_wc
+    c = inp.overhang - inp.edge_width - inp.girder_width / 2   # clear slab beyond rib face
+    side = (inp.edge_weight + inp.wearing_coat * c * inp.gamma_wc
             + (inp.slab_thickness + inp.cantilever_root_thickness) / 2 * c * gc
-            + (inp.kerb_depth + inp.slab_thickness) * inp.kerb_width * gc)
-    log.add(S, "Kerb, railing and cantilever per side", "g_{side}", side, "kN/m")
-    mid = inp.overall_width - 2 * (inp.kerb_width + c)
+            + inp.slab_thickness * inp.edge_width * gc)
+    log.add(S, f"{inp.edge_name.capitalize()} and cantilever per side", "g_{side}", side, "kN/m")
+    mid = inp.overall_width - 2 * (inp.edge_width + c)
     g_deck = log.add(S, "Deck load per girder", "g_d",
                      (2 * side + (inp.slab_thickness * gc + inp.wearing_coat * inp.gamma_wc) * mid) / n,
                      "kN/m", "", "", "Shared equally by all girders (as in the textbook)")

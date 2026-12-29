@@ -1,6 +1,6 @@
 """Parametric 3D model of the designed deck, drawn like a Revit structural model.
 
-Concrete is shaded with its edges outlined (haunches, tapered cantilever, kerbs,
+Concrete is shaded with its edges outlined (haunches, tapered cantilever, crash barriers,
 wearing coat, bearings). Reinforcement is drawn as solid bars at their real
 diameter, following the detailing: rounded bends at IRC 112 mandrel radii,
 bent-up girder ends, 135° link hooks, staggered laps, curtailed rows,
@@ -15,8 +15,10 @@ import plotly.graph_objects as go
 
 try:
     from . import detailing as DT
+    from . import barrier as BR
 except ImportError:
     import detailing as DT
+    import barrier as BR
 
 CONCRETE = "#d3d3cf"
 EDGE = "#55585c"
@@ -30,9 +32,10 @@ COLORS = {
     "Deck slab bottom bars": "#e07b00",
     "Deck slab top bars": "#2e8b57",
     "Cross girder bars": "#7b3fa0",
+    "Crash barrier bars": "#00838f",
 }
 LAYERS = ["Concrete", "Girder main bars", "Links", "Girder top & side bars", "Deck slab bottom bars",
-          "Deck slab top bars", "Cross girder bars", "Dimensions", "Class AA vehicle"]
+          "Deck slab top bars", "Cross girder bars", "Crash barrier bars", "Dimensions", "Class AA vehicle"]
 DEFAULT_LAYERS = [l for l in LAYERS if l not in ("Dimensions", "Class AA vehicle")]
 VIEWS = ["Whole span", "Support zone (first 6 m)", "Middle 4 m", "Cross-section at mid-span (1 m)"]
 
@@ -243,10 +246,24 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
                              (xs[i - 1] + bw / 2, D - t - hc)]
             prof += [(yl, D - t0), (-W, D - t)]
             ed.outline(prof, a_, b_)
-            for side in (-1, 1):                                                       # kerbs
-                y0, y1 = (-W, -W + inp.kerb_width) if side < 0 else (W - inp.kerb_width, W)
-                kerb.box(a_, b_, y0, y1, D, D + inp.kerb_depth)
-                ed.box(a_, b_, y0, y1, D, D + inp.kerb_depth)
+            for side in (-1, 1):                                                       # crash barriers
+                if inp.edge == "kerb":
+                    y0, y1 = (-W, -W + inp.edge_width) if side < 0 else (W - inp.edge_width, W)
+                    kerb.box(a_, b_, y0, y1, D, D + inp.edge_height)
+                    ed.box(a_, b_, y0, y1, D, D + inp.edge_height)
+                    continue
+                zj = inp.wearing_coat + BR.JOINT_ABOVE_ROAD                             # panel joints, open above this level
+                n_, Lp_ = BR.panels(inp)
+                cuts = [a_] + [v for i in range(1, n_) for v in (-e + i * Lp_ - 0.01, -e + i * Lp_ + 0.01) if a_ < v < b_] + [b_]
+                flip = lambda P: [(side * (W - u), D + z) for u, z in P]
+                for part in BR.convex_parts(inp):
+                    kerb.prism(flip(part), a_, b_) if len(cuts) == 2 else [kerb.prism(flip(part), p_, q_) for p_, q_ in zip(cuts[::2], cuts[1::2])]
+                pr = BR.profile(inp)
+                if len(cuts) > 2:
+                    for p_, q_ in zip(cuts[1:-1:2], cuts[2:-1:2]):                      # solid strip under the joint
+                        kerb.box(p_, q_, *sorted((side * (W - BR.EDGE_GAP), side * (W - BR.WIDTH))), D, D + zj)
+                for p_, q_ in zip(cuts[::2], cuts[1::2]):
+                    ed.outline(flip(pr), p_, q_)
             wcm.box(a_, b_, -inp.carriageway / 2, inp.carriageway / 2, D, D + inp.wearing_coat)
         for p in cg_pos:                                                               # cross girders
             cl = clipx(p - cgw / 2, p + cgw / 2)
@@ -267,7 +284,7 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
                 for y in xs:
                     brg.box(cl[0], cl[1], y - bw / 2 - 0.05, y + bw / 2 + 0.05, -0.06, 0)
                     ed.box(cl[0], cl[1], y - bw / 2 - 0.05, y + bw / 2 + 0.05, -0.06, 0)
-        for tr in (sol.trace("Concrete", CONCRETE, op, "Concrete"), kerb.trace("Kerbs", "#c4c4bf", op, "Concrete"),
+        for tr in (sol.trace("Concrete", CONCRETE, op, "Concrete"), kerb.trace("Crash barriers", "#c4c4bf", op, "Concrete"),
                    wcm.trace("Wearing coat", ASPHALT, min(1, op + 0.2), "Concrete"), brg.trace("Bearings", BEARING, 1, "Concrete")):
             if tr is not None:
                 tr.showlegend = tr.name == "Concrete"
@@ -351,7 +368,7 @@ def build_model(inp, res, tracks, vehicle=None, layers=None, view="Whole span", 
         if X1 - X0 > 3:
             dim((max(0, X0), ys, -0.06), (min(L, X1), ys, -0.06), f"{min(L, X1) - max(0, X0):g} m" if (X0, X1) != (-e, L + e) else f"Span {L:g} m (c/c bearings)")
         xd = X0 - 0.4
-        dim((xd, -W, D + inp.kerb_depth + 0.25), (xd, W, D + inp.kerb_depth + 0.25), f"{2 * W:g} m")
+        dim((xd, -W, D + inp.edge_height + 0.25), (xd, W, D + inp.edge_height + 0.25), f"{2 * W:g} m")
         dim((xd, -W - 0.25, 0), (xd, -W - 0.25, D), f"{D * 1000:.0f}")
         fig.add_trace(dl.trace("Dimensions", "#202124", 1.5, show=True))
         fig.add_trace(go.Scatter3d(x=tx["x"], y=tx["y"], z=tx["z"], text=tx["t"], mode="text", legendgroup="Dimensions",

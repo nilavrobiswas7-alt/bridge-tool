@@ -1,5 +1,5 @@
 """Register of every code provision the engine uses, checked against the
-printed codes the user supplied: IRC 6:2017 and IRC 112:2020.
+printed codes the user supplied: IRC 5:2024, IRC 6:2017 and IRC 112:2020.
 
 Each entry: code, clause, what it gives, the value used, printed page, and
 whether it was checked against the printed text ("verified") or is a
@@ -7,7 +7,7 @@ textbook / IS 456 method the codes do not state ("method").
 The report cites these entries, so a clause number is written once, here.
 """
 
-IRC6, IRC112 = "IRC 6:2017", "IRC 112:2020"
+IRC5, IRC6, IRC112 = "IRC 5:2024", "IRC 6:2017", "IRC 112:2020"
 
 CLAUSES = {
     # ------------------------------------------------------------ IRC 6 ----
@@ -65,6 +65,12 @@ CLAUSES = {
     "cover": (IRC112, "Cl. 14.3.2, Table 14.2", "Minimum cover: moderate 40 mm, severe 45, very severe 50, extreme 75", "40 mm", 120, "verified"),
     "effective_width": (IRC112, "Annexure B-3, Cl. B3.2", "Effective width bef = α a (1 − a/l0) + b1, α from the table (continuous slab)", "", 240, "verified"),
     "poisson": (IRC112, "Annexure B-3, Cl. B3.1", "Poisson's ratio 0.2 may be assumed for concentrated loads on slabs", "0.2", 240, "verified"),
+    # --------------------------------------------------- crash barrier ----
+    "barrier_type": (IRC5, "Cl. 109.6.1, 109.6.4, 109.7.2.1", "Crash barriers on all high-level bridges; no flexible or semi-rigid barrier where there is no footpath; railings are not for stopping vehicles", "", 39, "verified"),
+    "barrier_shape": (IRC5, "Cl. 109.6.3, Fig. 2", "RCC barrier for bridges without footpath: 450 mm base, 175 mm top, 1100 mm above the road, 100 mm in from the deck edge", "450 / 1100 mm", 40, "verified"),
+    "barrier_load": (IRC6, "Cl. 206.6, Tables 9 and 10", "P-1 normal containment: 100 kN over 1.0 m at the top of the panel; shear 80 L kN per panel", "100 kN, 80 kN/m", 28, "verified"),
+    "barrier_detail": (IRC6, "Cl. 206.6, Table 10 notes (i) to (ix)", "Panels 2.0 m to 3.5 m, 20 mm gaps down to 25 mm above the road; secondary steel and outer face steel at least 50%; bars at 200 mm or less", "", 28, "verified"),
+    "accidental": (IRC6 + ", " + IRC112, "Table B.2; Cl. 6.4.2.8, Fig. 6.2", "Accidental combination: 1.0 DL + 0.2 LL + 1.0 collision; γc = 1.2, γs = 1.0", "", 93, "verified"),
     # ------------------------------------------------ methods, not code ----
     "pigeaud": ("Method", "Pigeaud's method", "Moment coefficients for a panel supported on four sides (IRC 112 B3.1 allows any rational method)", "", None, "method"),
     "courbon": ("Method", "Courbon's method", "Load sharing between girders (IRC 6 Annex A Note 7 asks for any rational method)", "", None, "method"),
@@ -87,6 +93,8 @@ TABLE_6_5 = {15: (1.6, 27), 20: (1.9, 29), 25: (2.2, 30), 30: (2.5, 31), 35: (2.
 
 def ref(key):
     """Citation for the report, e.g. 'IRC 112:2020 Cl. 10.3.2, Eq. 10.1 to 10.3'."""
+    if key == "accidental":
+        return "IRC 6:2017 Table B.2; IRC 112:2020 Cl. 6.4.2.8, Fig. 6.2"
     code, clause = CLAUSES[key][0], CLAUSES[key][1]
     return clause if code == "Method" else f"{code} {clause}"
 

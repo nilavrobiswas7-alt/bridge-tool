@@ -18,9 +18,11 @@ class BridgeInput:
     wearing_coat: float = 0.08         # wearing coat (m)
     cantilever_root_thickness: float | None = 0.30   # slab at the outer girder face (m); tapers to the deck
                                                      # slab thickness at the edge. None -> uniform
-    kerb_width: float = 0.60
-    kerb_depth: float = 0.30           # above deck slab (m)
-    railing_load: float = 0.70         # parapet railing + posts (kN/m per side)
+    edge: str = "barrier"              # RCC crash barrier, IRC 5:2024 Fig. 2 (barrier.py). "kerb" is only for repeating the
+                                       # textbook example 8.7: a kerb with a railing does not meet IRC 5:2024 Cl. 109.6
+    kerb_width: float = 0.60           # textbook example only
+    kerb_depth: float = 0.30           # textbook example only: above deck slab (m)
+    railing_load: float = 0.70         # textbook example only: railing and posts (kN/m per side)
     cross_girder_spacing: float = 4.0  # (m)
     cross_girder_width: float = 0.30   # (m)
     cross_girder_depth: float | None = None  # None -> same as main girder
@@ -80,9 +82,26 @@ class BridgeInput:
             self.Ec_gpa = ecm(self.fck)
 
     # Derived geometry -------------------------------------------------------
+    def _edge(self):
+        """Width, height above the slab, weight (kN/m) and centroid from the deck edge of the crash barrier (or textbook kerb)."""
+        if self.edge == "kerb":
+            return (self.kerb_width, self.kerb_depth, self.kerb_width * self.kerb_depth * self.gamma_concrete + self.railing_load, self.kerb_width / 2)
+        try:
+            from . import barrier as B
+        except ImportError:
+            import barrier as B
+        A, cg = B.area_cg(self)
+        return B.WIDTH, B.height(self), A * self.gamma_concrete, cg
+
+    edge_width = property(lambda self: self._edge()[0])
+    edge_height = property(lambda self: self._edge()[1])
+    edge_weight = property(lambda self: self._edge()[2])
+    edge_cg = property(lambda self: self._edge()[3])
+    edge_name = property(lambda self: "kerb" if self.edge == "kerb" else "crash barrier")
+
     @property
     def overall_width(self) -> float:
-        return self.carriageway + 2 * self.kerb_width
+        return self.carriageway + 2 * self.edge_width
 
     @property
     def overhang(self) -> float:
@@ -112,8 +131,8 @@ def validate_scope(inp: BridgeInput) -> list[str]:
                         "on carriageways of 5.3 m and more; single-lane bridges are not covered.")
     if inp.n_girders < 3:
         problems.append("Courbon's method needs at least 3 girders.")
-    if inp.overhang - inp.kerb_width - inp.girder_width / 2 < 0:
-        problems.append("Girders are placed beyond the kerb; check spacing.")
+    if inp.overhang - inp.edge_width - inp.girder_width / 2 < 0:
+        problems.append("Girders are placed under the crash barrier or beyond it; check spacing.")
     bad = [v for v in inp.vehicles if v not in ("AA_T", "AA_W", "R70_T", "R70_W")]
     if bad:
         problems.append(f"Unknown vehicle(s): {', '.join(bad)}.")

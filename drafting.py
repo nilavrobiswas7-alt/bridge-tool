@@ -16,10 +16,11 @@ LAYERS = {                                               # name: (colour, line w
     "CONCRETE": ("#111111", 0.40, 7), "HIDDEN": ("#777777", 0.18, 8), "CENTRE": ("#a04000", 0.15, 30),
     "DIM": ("#333333", 0.13, 8), "TEXT": ("#111111", 0.18, 7), "FRAME": ("#111111", 0.50, 7), "THIN": ("#555555", 0.15, 8),
     "RB-MAIN": ("#b3261e", 0.50, 1), "RB-LINK": ("#1f5fbf", 0.30, 5), "RB-SIDE": ("#4c5a66", 0.35, 9),
-    "RB-SLAB-BOT": ("#c96a00", 0.35, 30), "RB-SLAB-TOP": ("#1e7a47", 0.35, 3), "RB-CROSS": ("#7b3fa0", 0.45, 6),
+    "RB-SLAB-BOT": ("#c96a00", 0.35, 30), "RB-SLAB-TOP": ("#1e7a47", 0.35, 3), "RB-CROSS": ("#7b3fa0", 0.45, 6), "RB-BARRIER": ("#00838f", 0.40, 4),
     "HOLD": ("#c00000", 0.35, 1)}
 BAR_LAYER = {"Girder main bars": "RB-MAIN", "Links": "RB-LINK", "Girder top & side bars": "RB-SIDE",
-             "Deck slab bottom bars": "RB-SLAB-BOT", "Deck slab top bars": "RB-SLAB-TOP", "Cross girder bars": "RB-CROSS"}
+             "Deck slab bottom bars": "RB-SLAB-BOT", "Deck slab top bars": "RB-SLAB-TOP", "Cross girder bars": "RB-CROSS",
+             "Crash barrier bars": "RB-BARRIER"}
 DASH = {"HIDDEN": (2.2, 1.1), "CENTRE": (7, 1.2, 1.2, 1.2)}
 
 

@@ -4,6 +4,7 @@ import copy
 from inputs import BridgeInput, validate_scope
 from calclog import CalcLog
 from design import design_deck_slab, design_cantilever, design_girders, design_cross_girders
+from barrier import design_barrier
 from grillage import solve_grillage
 from detailing import detail
 
@@ -28,6 +29,7 @@ def run_design(inp: BridgeInput, strict: bool = True) -> dict:
         inp.cross_girder_spacing = inp.span / bays
     slab = design_deck_slab(inp, log)
     cant = design_cantilever(inp, log, slab)
+    barrier = design_barrier(inp, cant, log) if inp.edge == "barrier" else None
     # The effective cover of the girder steel depends on how many rows of bars
     # are needed, which depends on the cover: iterate on a scratch log first.
     for _ in range(6):
@@ -53,7 +55,7 @@ def run_design(inp: BridgeInput, strict: bool = True) -> dict:
     if over < 1.0:
         log.warn("Courbon's method gives a lower outer-girder share than the grillage: "
                  "design the outer girder with the grillage value.")
-    res = {"input": inp, "log": log, "slab": slab, "cantilever": cant, "girders": girders, "cross": cross,
+    res = {"input": inp, "log": log, "slab": slab, "cantilever": cant, "barrier": barrier, "girders": girders, "cross": cross,
            "grillage": gr}
     res["detailing"] = detail(inp, res, log)
     return res

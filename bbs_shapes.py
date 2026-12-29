@@ -3,6 +3,7 @@
 
 draw(geom, dia) returns PNG bytes. geom comes from detailing.detail() schedule rows:
   {"type": "bar", "a": straight length, "legs": [left, right]}, each leg None or ["up"|"down", length]
+  {"type": "path", "seg": [lengths], "pts": [[u, z], ...]}   (bar bent to the points given, in mm)
   {"type": "link", "a": width, "b": height, "hook": hook length}   (closed link, two 135° hooks)
 """
 import base64
@@ -79,6 +80,23 @@ def _draw(key):
         _text(d, ((x0 + x1) / 2, y1 + 9 * S), _mm(a), f)
         _text(d, (x1 + 6 * S, (y0 + y1) / 2), _mm(b), f, anchor="lm")
         _text(d, (x1 + 6 * S, y0 + 2 * S), f"hooks 135°, {_mm(hook)}", _font(10 * S), anchor="lm", fill=(90, 90, 90))
+    elif geom["type"] == "path":
+        P = geom["pts"]
+        # drawn turned on its side: the upright part runs across the sketch, so long bars stay readable
+        Q = [(z, u) for u, z in P]
+        x_, y_ = [q[0] for q in Q], [q[1] for q in Q]
+        wx, wy = 190 * S, 46 * S
+        fx, fy = wx / (max(x_) - min(x_)), wy / (max(y_) - min(y_))
+        X0, Y0 = 60 * S, 24 * S
+        pts = [(X0 + (a_ - min(x_)) * fx, Y0 + (b_ - min(y_)) * fy) for a_, b_ in Q]
+        d.line(_poly_round(pts, 6 * S), fill=INK, width=lw, joint="curve")
+        for i, ((xa, ya), (xb, yb)) in enumerate(zip(pts[:-1], pts[1:])):
+            xm, ym = (xa + xb) / 2, (ya + yb) / 2
+            if i == 0:
+                _text(d, (xm - 6 * S, ym), _mm(geom["seg"][i]), f, anchor="rm")
+            else:
+                up = ym - 11 * S if (ya + yb) / 2 <= H * S / 2 + 6 * S else ym + 12 * S
+                _text(d, (xm, up), _mm(geom["seg"][i]), f)
     else:
         a = geom["a"]
         legs = geom.get("legs") or [None, None]

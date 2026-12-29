@@ -132,7 +132,7 @@ def detail(inp, res, log: CalcLog) -> dict:
     dg = inp.aggregate_mm
     out = {"checks": [], "anchorage": [], "schedule": [], "stages": []}
 
-    REQ = ("Clear gap", "Steel area", "Clear distance", "Bars carried", "Anchorage at", "Side-face steel area", "Top transverse")
+    REQ = ("Clear gap", "Steel area", "Clear distance", "Bars carried", "Anchorage at", "Side-face steel area", "Top transverse", "Main bar steel", "Shear ", "Steel area", "Anchorage of")
 
     def chk(member, what, demand, cap, unit, ref, lower=True, note=""):
         ok = demand <= cap + 1e-9 if lower else demand >= cap - 1e-9
@@ -338,11 +338,40 @@ def detail(inp, res, log: CalcLog) -> dict:
             C.ref("laps"), note="alternate bars placed end for end; laps at least 1.3 l_s apart (Fig. 15.4(b))"
             + ("" if worst <= 50 else f"; more than 50% lapped, so l_s uses α₁ = {lap_alpha1(worst):g}"))
 
+    # ------------------------------------------------ crash barrier ---------
+    br = res.get("barrier")
+    if br:
+        E_ = "Crash barrier"
+        kb = k_factor(40, fyk)                                                 # M40 barrier concrete
+        chk(E_, "Main bar steel area (traffic face)", br["need"], br["prov"], "mm²/m", C.ref("barrier_load"), note=f"{br['dia']} mm at {br['s']:.0f} mm")
+        for q_ in br["secs"]:
+            chk(E_, f"Shear {q_['name']}", q_["V"], q_["VRdc"], "kN/m", C.ref("vrdc"))
+        chk(E_, "Panel length (2.0 m to 3.5 m)", br["Lp"], 3.5, "m", C.ref("barrier_detail"))
+        chk(E_, "Spacing of the upright bars (≤ 200 mm)", br["s"], 200, "mm", C.ref("barrier_detail"))
+        chk(E_, "Steel area along the barrier, each face (≥ 50% of main)", 0.5 * br["prov"], br["prov_l"], "mm²/m", C.ref("barrier_detail"))
+        chk(E_, "Steel area of the outer face bars (≥ 50% of main)", 0.5 * br["prov"], br["prov_o"], "mm²/m", C.ref("barrier_detail"))
+        for q_ in k["acc"]:
+            chk("Cantilever slab", f"Steel area for vehicle impact {q_['name']}", q_["As"], k["As_prov"], "mm²/m", C.ref("accidental"))
+
+    if k["ok_depth"]:
+        chk("Cantilever slab", "Clear gap between the top bars", max(inp.slab_bar_mm, inp.aggregate_mm + 10, 20.0), k["spacing"] - inp.slab_bar_mm, "mm",
+            C.ref("bar_spacing"), note="too much steel for the width: reduce the overhang (more or wider spaced girders)")
+
     # ------------------------------------------------ bar bending schedule --
     # Counted from the bar layout (rebar_layout.py), the same bars the 3D model and the shop drawings show.
     W = inp.overall_width
     bars_all, G = RL.build(inp, res, out)
     out["bars"], out["geo"], out["ls_10"] = bars_all, G, G["ls_10"] * 1000
+    if br and "bar_paths" in G:
+        kfb = k_factor(fck, fyk)
+        P1 = G["bar_paths"]["K1"]
+        need_a = max(0.7 * kfb * br["dia"] * br["secs"][1]["need"] / br["prov"], 0.3 * kfb * br["dia"], 10 * br["dia"], 100)
+        chk("Crash barrier", "Anchorage of the main bar in the slab (90° bend)", need_a, (math.dist(P1[0], P1[1]) - P1[1][1]) * 1000, "mm", C.ref("anchorage"))
+        a_s3 = (0.55 - G["sc"] + G["s3leg"]) * 1000
+        r_ = k["acc"][0]["As"] / k["As_prov"]
+        need_s = max(0.7 * kfb * inp.slab_bar_mm * r_, 0.3 * kfb * inp.slab_bar_mm, 10 * inp.slab_bar_mm, 100)
+        chk("Cantilever slab", "Anchorage of the top bars beyond the barrier face", need_s, a_s3, "mm", C.ref("anchorage"))
+        out["barrier_anchor"] = {"K1": (need_a, (math.dist(P1[0], P1[1]) - P1[1][1]) * 1000), "S3": (need_s, a_s3)}
     M = G["marks"]
     ncg = len(G["cg"])
     sl = g["s_links"] if links_ok else None
@@ -357,6 +386,13 @@ def detail(inp, res, log: CalcLog) -> dict:
             "C1": ("Cross girders: bottom bars", f"{ncg} cross girders; ends turned up into the outer girders", None),
             "C2": ("Cross girders: top bars", "ends turned down into the outer girders", None),
             "C3": ("Cross girders: links", f"{len(G['y_cl'])} per cross girder", c.get("s_links"))}
+    if br:
+        ns_ = len(G.get("bar_sets", []))
+        info.update({"K1": ("Crash barrier: main bars, traffic face", f"{ns_} each side, tied beside S3 bars; foot turned towards the deck edge. Fix with the slab steel", br["s"]),
+                     "K2": ("Crash barrier: outer face bars", f"{ns_} each side; foot turned inwards. Fix with the slab steel", br["s"]),
+                     "K3": ("Crash barrier: bars along the sloping foot", f"{ns_} each side, tied beside K1; bends of 35° and 31° at the slope. Fix with the slab steel", br["s"]),
+                     "K4": ("Crash barrier: bars along the panels", f"{br['n_panels']} panels each side; stop at every joint", br["s_l"]),
+                     "K5": ("Crash barrier: continuous bars below the joints", "3 each side", None)})
     if M["side"]:
         info[M["side"]] = ("Main girders: side-face bars", f"{len(G['zside'])} each face", side["spacing"])
     if M["inner"]:
@@ -374,6 +410,8 @@ def detail(inp, res, log: CalcLog) -> dict:
         if g_["type"] == "bar":
             nl = sum(1 for e_ in g_["legs"] if e_)
             shp = ("Straight" if nl == 0 else ("Bent up" if g_["legs"][0][0] == "up" else "Bent down") + (" both ends" if nl == 2 else " one end"))
+        elif g_["type"] == "path":
+            shp = "Bent, 90° foot" if len(g_["seg"]) == 2 else "Bent along the sloping face, 90° foot"
         else:
             shp = "Closed link, 135° hooks"
         if sp_:
@@ -394,11 +432,11 @@ def detail(inp, res, log: CalcLog) -> dict:
     chk("Cross girders", "Steel area with the bars raised clear of the girder bars",
         c["Ast"] * (inp.cross_girder_depth * 1000 - 75) / ((inp.girder_depth - G["z_c1"]) * 1000), c["nbar"] * area(inp.cross_girder_bar_mm),
         "mm²", "")
-    # group by member, in the order a site works: deck slab, main girders, cross girders
-    order = [("S", "Deck slab"), ("G", "Main girders"), ("C", "Cross girders")]
+    # group by member, in the order a site works: deck slab, main girders, cross girders, crash barriers
+    order = [("S", "Deck slab"), ("G", "Main girders"), ("C", "Cross girders"), ("K", "Crash barriers")]
     for r_ in rows_out:
         r_["Section"] = next((nm for pre, nm in order if r_["Mark"].startswith(pre)), "Other")
-        for pref in ("Deck slab: ", "Cantilever: ", "Main girders: ", "Cross girders: "):
+        for pref in ("Deck slab: ", "Cantilever: ", "Main girders: ", "Cross girders: ", "Crash barrier: "):
             if r_["Member"].startswith(pref):                                # the section heading names the member
                 m_ = ("Cantilever " if pref == "Cantilever: " else "") + r_["Member"][len(pref):]
                 r_["Member"] = m_[0].upper() + m_[1:]

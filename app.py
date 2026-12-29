@@ -104,7 +104,7 @@ with st.sidebar:
                    "1.75 surfacing, 1.5 live load (IRC 6:2017 Table B.2); SLS 1.2 on surfacing (Table B.3); "
                    "Poisson's ratio 0.2 (IRC 112:2020 B3.1); E_c from IRC 112:2020 Table 6.5; deflection under the "
                    "frequent combination (0.75 LL) against span/800 and cantilever/300 (IRC 112:2020 Cl. 12.4).")
-    st.caption("Codes: IRC 6:2017, IRC 112:2020.")
+    st.caption("Codes: IRC 5:2024, IRC 6:2017, IRC 112:2020.")
 
 inp = BridgeInput(
     name=title.strip() or f"{span:g} m RCC T-girder bridge",
@@ -252,7 +252,7 @@ def checks_table(rows, show_element=True):
 
 
 # -------------------------------------------------------------------- tabs --
-names = ["Overview", "Live load", "3D model", "Design document", "Deck slab", "Cantilever slab", "Main girders", "Cross girders",
+names = ["Overview", "Live load", "3D model", "Design document", "Deck slab", "Cantilever slab", "Crash barrier", "Main girders", "Cross girders",
          "Detailing"]
 names += ["Calculation log", "Downloads"]
 tabs = dict(zip(names, st.tabs(names)))
@@ -280,9 +280,9 @@ with tabs["Overview"]:
         places = scene.placements(combo)
         with l2:
             clear = [grp[0][1] + used.carriageway / 2 for grp in places]
-            place = st.select_slider("Position across: gap from the left kerb (m)", options=list(range(len(places))),
+            place = st.select_slider("Position across: gap from the left crash barrier (m)", options=list(range(len(places))),
                                      value=0, format_func=lambda i: f"{clear[i]:.2f}", key=f"ov_place_{combo.name}",
-                                     help="0 puts the vehicles as close to the left kerb as IRC 6 allows: "
+                                     help="0 puts the vehicles as close to the left crash barrier as IRC 6 allows: "
                                           "the worst case for girder G1.") if len(places) > 1 else 0
         with l3:
             impact = st.checkbox("Include impact (Cl. 208)", value=True, key="ov_impact")
@@ -394,8 +394,8 @@ with tabs["3D model"]:
         return ([(s_.no, s_.title, DRF.to_svg(s_)) for s_ in shs], DRF.to_pdf(shs, "Shop drawings, " + (_inp.name or "bridge")), DRF.to_dxf(shs))
 
     key_dw = repr(used)
-    st.markdown("Ten sheets, in building order: general arrangement (1, 2), deck slab (3, 4), main girder (5, 6, 7), cross girder (8, 9), and the "
-                "bar bending schedule with notes (10). Each 3D view of the bars stands beside the section of the same part. They follow the inputs in the sidebar.")
+    st.markdown("Eleven sheets, in building order: general arrangement (1, 2), deck slab (3, 4), main girder (5, 6, 7), cross girder (8, 9), crash barrier (10), and the "
+                "bar bending schedule with notes (11). Each 3D view of the bars stands beside the section of the same part. They follow the inputs in the sidebar.")
     if st.button("Make the shop drawings", type="primary", help="Takes some seconds. Press again after changing an input."):
         st.session_state["drawn_for"] = key_dw
     if st.session_state.get("drawn_for") not in (None, key_dw):
@@ -412,8 +412,8 @@ with tabs["3D model"]:
             if bad_dt or n_fail:
                 st.error("Do not build from these drawings: the design or detailing has checks that fail. "
                          + "; ".join(f"{ch['Element']}: {ch['Check']}" for ch in bad_dt))
-            st.warning("Status: for review. The drawings are complete for the steel this tool designs (girders, cross girders, deck slab). "
-                       "Before site use, the HOLD list on the last sheet must be closed (kerb steel, bearings, joints, drainage, levels, staging) "
+            st.warning("Status: for review. The drawings are complete for the steel this tool designs (girders, cross girders, deck slab, crash barriers). "
+                       "Before site use, the HOLD list on the last sheet must be closed (bearings, joints, drainage, levels, staging) "
                        "and a qualified bridge engineer must check and sign them.")
             pick_sh = st.selectbox("Sheet", range(len(views)), format_func=lambda i_: f"{views[i_][0]}. {views[i_][1]}")
             page = SHEET_VIEWER.replace("@@SVG@@", views[pick_sh][2])
@@ -527,6 +527,23 @@ with tabs["Cantilever slab"]:
     st.caption("Shear is shown for information: IRC 112:2020 B3.2 says a slab designed by the effective width method "
                "need not be checked for shear.")
     steps_table("Cantilever slab")
+
+with tabs["Crash barrier"]:
+    br = res["barrier"]
+    if br is None:
+        st.error("The barrier is designed after the cantilever slab, and that slab is too thin. Increase its thickness in the sidebar.")
+    else:
+        k = st.columns(4)
+        k[0].metric("Height above the road", "1100 mm")
+        k[1].metric("Weight, each side", f"{br['w']:.2f} kN/m")
+        k[2].metric("Moment at the base", f"{max(q['M'] for q in br['secs']):.1f} kN·m/m")
+        k[3].metric("Main bars (traffic face)", f"{br['dia']:.0f} mm @ {br['s']:.0f}")
+        st.markdown("RCC crash barrier for normal containment (P-1), shape of IRC 5:2024 Fig. 2, designed for a vehicle pushing with 100 kN at the top "
+                    "(IRC 6:2017 Table 10). The deck slab below it is checked for the same push: see the Cantilever slab tab.")
+        checks_table([ch for ch in checks if ch["Element"] == "Crash barrier" or ch["Check"].startswith("Crash barrier: ")], show_element=False)
+        st.caption("Bridges over railways, on sharp curves (radius under 100 m) and complex interchanges need the high containment barrier P-2 "
+                   "(IRC 5:2024 Cl. 109.6.1). This tool does not design it.")
+        steps_table("Crash barrier")
 
 with tabs["Main girders"]:
     k = st.columns(4)

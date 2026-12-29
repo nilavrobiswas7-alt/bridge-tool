@@ -243,16 +243,15 @@ def dead_load(inp):
 
 
 def sidl(inp):
-    """Superimposed dead load: wearing coat over the carriageway, kerbs and railings."""
+    """Superimposed dead load: wearing coat over the carriageway, and the crash barrier at each edge."""
     L, W, cw = inp.span, inp.overall_width / 2, inp.carriageway
     q_wc = inp.gamma_wc * inp.wearing_coat
     pts = _area(0, L, -cw / 2, cw / 2, q_wc)
-    w_k = inp.gamma_concrete * inp.kerb_width * inp.kerb_depth
+    w_k = inp.edge_weight
     for side in (-1, 1):
-        pts += _line(0, L, side * (W - inp.kerb_width / 2), w_k)
-        pts += _line(0, L, side * (W - 0.05), inp.railing_load)
+        pts += _line(0, L, side * (W - inp.edge_cg), w_k)
     total = sum(p for _, _, p in pts)
-    return pts, {"total": total, "q_wc": q_wc, "w_kerb": w_k, "w_rail": inp.railing_load}
+    return pts, {"total": total, "q_wc": q_wc, "w_edge": w_k}
 
 
 def vehicle_patches(group, x_front, L, copies=3):

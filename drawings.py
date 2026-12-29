@@ -7,9 +7,11 @@ import math
 
 try:
     from . import detailing as DT
+    from . import barrier as BR
     from .drafting import BAR_LAYER, LAYERS, Iso, Sheet, View, wrap
 except ImportError:
     import detailing as DT
+    import barrier as BR
     from drafting import BAR_LAYER, LAYERS, Iso, Sheet, View, wrap
 
 SCALES = (4, 5, 10, 12.5, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150)
@@ -23,10 +25,11 @@ X0, X1, Y0, Y1 = 20.0, 831.0, 48.0, 584.0               # drawing area inside th
 VIEWS = {"plan": (1, 1), "long": (2, 1), "deck": (3, 1), "iso_a": (1, 2), "iso_b": (2, 2), "iso_end": (3, 2),
          "botplan": (1, 3), "topplan": (2, 3), "slab": (3, 3), "edge": (1, 4), "r_edge": (2, 4), "over": (3, 4), "r_over": (4, 4),
          "elev": (1, 5), "apart": (2, 5), "s1": (1, 6), "s2": (2, 6), "s3": (3, 6), "bottom": (4, 6), "links": (5, 6), "r_mid": (6, 6),
-         "end": (1, 7), "r_end": (2, 7), "cg": (1, 8), "cgsec": (2, 8), "iso_junc": (3, 8), "junc": (1, 9), "r_junc": (2, 9)}
+         "end": (1, 7), "r_end": (2, 7), "cg": (1, 8), "cgsec": (2, 8), "iso_junc": (3, 8), "junc": (1, 9), "r_junc": (2, 9),
+         "bsec": (1, 10), "r_bar": (2, 10), "belev": (3, 10), "bjoint": (4, 10)}
 SRC = {"long": "plan", "deck": "plan", "iso_end": "iso_a", "slab": "topplan", "edge": "slab", "r_edge": "slab", "over": "slab", "r_over": "slab",
        "elev": "plan", "s1": "elev", "s2": "elev", "s3": "elev", "bottom": "s3", "r_mid": "elev", "end": "elev", "r_end": "elev",
-       "cg": "plan", "cgsec": "cg", "iso_junc": "iso_b", "junc": "cg", "r_junc": "cg"}
+       "cg": "plan", "cgsec": "cg", "iso_junc": "iso_b", "junc": "cg", "r_junc": "cg", "bsec": "slab", "belev": "plan", "r_bar": "belev", "bjoint": "belev"}
 # the set in the order a site reads and builds it: (part of the structure, title)
 SHEETS = [("General arrangement", "General arrangement: plan, long section and cross-section"),
           ("General arrangement", "General arrangement: 3D views of the whole deck"),
@@ -37,11 +40,13 @@ SHEETS = [("General arrangement", "General arrangement: plan, long section and c
           ("Main girder", "Main girder: end at bearing, section with 3D view"),
           ("Cross girder", "Cross girder: elevation, section and bar shapes"),
           ("Cross girder", "Cross girder: junction with the main girder, section with 3D view"),
+          ("Crash barrier", "Crash barrier: section, 3D view, elevation, joint and bar shapes"),
           ("Schedule", "Bar bending schedule, general notes and HOLD list")]
-SHOWS = ["Plan, long section, cross-section, sizes, how to read the marks", "Deck from above and below, end part without kerbs",
+SHOWS = ["Plan, long section, cross-section, sizes, how to read the marks", "Deck from above and below, end part without crash barriers",
          "Bottom steel plan, top steel plan, slab section", "Deck edge and slab over an inner girder, each in 2D and 3D",
          "Elevation, bar lengths and joints", "Three sections, bar positions, link shapes, mid-span in 3D",
          "Bearing end in 2D and 3D", "Elevation, section, junction of the concrete from below", "Bars at the junction in 2D and 3D",
+         "Section and 3D view with bars, panel elevation, joint, bar shapes",
          "Every bar with its shape, notes, HOLD list"]
 
 def vt(sh, key, x, y, title, scale):
@@ -124,7 +129,7 @@ def frame(sh, ctx, n_total):
         sh.text(xs[1] + 2, 32.5 - 7 * i, t, 4, bold=True)
     lab(xs[2], 39, "MATERIALS AND CODES")
     for i, t in enumerate([f"Concrete M{inp.fck:.0f}, max aggregate {inp.aggregate_mm:.0f} mm", f"Steel Fe {inp.fyk:.0f}, IS 1786:2008",
-                           "Design: IRC 112:2020, IRC 6:2017", "Bending: IS 2502; site work: MoRTH Sec. 1600"]):
+                           "Design: IRC 112:2020, IRC 6:2017, IRC 5:2024", "Bending: IS 2502; site work: MoRTH Sec. 1600"]):
         sh.text(xs[2] + 2, 33.5 - 5.6 * i, t, 2.3)
     lab(xs[3], 39, "DRAWN")
     sh.text(xs[3] + 2, 34.5, "Bridge design tool v1", 2.3)
@@ -138,12 +143,12 @@ def frame(sh, ctx, n_total):
     sh.text(xs[5] + 2, 31.5, f"BT-SUP-{sh.no:02d}", 5.5, bold=True)
     sh.line([(xs[5], 25), (xs[6], 25)], "THIN")
     lab(xs[5], 22.5, "SHEET"); sh.text(xs[5] + 2, 15.5, f"{sh.no} of {n_total}", 3.2, bold=True)
-    lab(xs[5] + 34, 22.5, "REV"); sh.text(xs[5] + 36, 15.5, "P3", 3.2, bold=True)
+    lab(xs[5] + 34, 22.5, "REV"); sh.text(xs[5] + 36, 15.5, "P4", 3.2, bold=True)
     lab(xs[5] + 56, 22.5, "DATE"); sh.text(xs[5] + 58, 15.5, datetime.date.today().strftime("%d-%m-%Y"), 2.5, bold=True)
 
 
 def deck_profile(ctx):
-    """Outline of the deck cross-section (y, z), without kerbs."""
+    """Outline of the deck cross-section (y, z), without crash barriers."""
     G, inp = ctx.G, ctx.inp
     D, t, bw, W, hc, ys, t0 = G["D"], G["t"], G["bw"], G["W"], G["haunch"], G["ys"], inp.cantilever_root_thickness
     P = [(-W, D), (W, D), (W, D - t), (ys[-1] + bw / 2, D - t0)]
@@ -155,11 +160,10 @@ def deck_profile(ctx):
     return P + [(ys[0] - bw / 2, D - t0), (-W, D - t)]
 
 
-def kerbs(ctx, V, fill=CON):
-    G, inp = ctx.G, ctx.inp
+def barriers(ctx, V, fill=CON):
+    """Crash barrier outlines on a cross-section."""
     for sg in (-1, 1):
-        a, b = sorted((sg * G["W"], sg * (G["W"] - inp.kerb_width)))
-        V.box(a, G["D"], b, G["D"] + inp.kerb_depth, "CONCRETE", fill=fill)
+        V.line([(sg * (ctx.G["W"] - u), ctx.G["D"] + z) for u, z in BR.profile(ctx.inp)], "CONCRETE", close=True, fill=fill)
 
 
 def runs(xs):
@@ -210,6 +214,9 @@ def key_view(ctx, sh, x, y, w, h, show, text="", zones=(), cuts=(), title=True, 
     for xc in G["cg"]:
         for p, q in zip(ys[:-1], ys[1:]):
             I.box(xc - G["cgw"] / 2, xc + G["cgw"] / 2, p + bw / 2, q - bw / 2, D - G["Dc"], D - t, col("cross"), **on("cross"))
+    if "barrier" in show:
+        for sg in (-1, 1):
+            I.prism([(sg * (W - u), D + z) for u, z in BR.profile(inp)], -e, L + e, ORANGE, pen=("CONCRETE", 0.18))
     for _, z in zones:
         I.box(*z, ORANGE, alpha=0.45, pen=("HOLD", 0.3))
     for _, xc in cuts:
@@ -245,8 +252,11 @@ def sheet_ga(ctx, no):
     V = View(sh, ox, yp, sc)
     V.box(-e, -W, L + e, W, "CONCRETE", fill="#fafaf8")
     for sg in (-1, 1):
-        V.line([(-e, sg * (W - inp.kerb_width)), (L + e, sg * (W - inp.kerb_width))], "CONCRETE", w=0.25)
-        x, y = V(L * 0.80, sg * (W - inp.kerb_width / 2)); sh.text(x, y, f"KERB {inp.kerb_width * 1000:.0f} WIDE", 2.3, "m")
+        for u in (BR.WIDTH, BR.EDGE_GAP):
+            V.line([(-e, sg * (W - u)), (L + e, sg * (W - u))], "CONCRETE", w=0.25)
+        for xj in G["bar_joints"][1:-1]:
+            V.line([(xj, sg * (W - BR.EDGE_GAP)), (xj, sg * (W - BR.WIDTH))], "CONCRETE", w=0.25)
+        x, y = V(sum(G["bar_joints"][-2:]) / 2, sg * (W - 0.325)); sh.text(x, y, "CRASH BARRIER", 2.2, "m")
     for i, y in enumerate(ys):
         for a in (-bw / 2, bw / 2):
             V.line([(-e, y + a), (L + e, y + a)], "HIDDEN")
@@ -265,7 +275,7 @@ def sheet_ga(ctx, no):
     for p, q in zip(G["cg"][:-1], G["cg"][1:]):
         V.dim((p, W), (q, W), 14 + 4)
     V.dim((-e, W), (L + e, W), 26, f"{(L + 2 * e) * 1000:.0f} OVERALL")
-    lv = [-W, -W + inp.kerb_width, W - inp.kerb_width, W]
+    lv = [-W, -W + inp.edge_width, W - inp.edge_width, W]
     for p, q in zip(lv[:-1], lv[1:]):
         V.dim((-e, p), (-e, q), -9)
     V.dim((-e, -W), (-e, W), -18)
@@ -298,42 +308,42 @@ def sheet_ga(ctx, no):
             sh.detail_box(a[0], a[1], b[0], b[1], px, yb, VIEWS[key])
     z = Z["r_mid"]; a, b = V(z[0], z[2]), V(z[1], z[3])
     sh.detail_box(a[0], a[1], b[0], b[1], b[0] + 11, b[1] + 6, VIEWS["r_mid"])
-    for key, y in (("elev", ys[0] - bw / 2 - 0.12), ("long", ys[-1])):
+    for key, y in (("belev", -W + BR.WIDTH + 0.05), ("elev", ys[0] - bw / 2 - 0.12), ("long", ys[-1])):
         p, q = V(-e, y), V(L + e, y)
-        sh.section_line((p[0] - 27, p[1]), (q[0] + 4, q[1]), (0, 1), VIEWS[key], tail=4)
+        sh.section_line((p[0] - (36 if key == "belev" and (W - BR.WIDTH - 0.05 + ys[0] - bw / 2 - 0.12) * 1000 / sc < 11 else 27), p[1]), (q[0] + 4, q[1]), (0, -1 if key == "belev" else 1), VIEWS[key], tail=4)
     vt(sh, "plan", V(L / 2, 0)[0], V(0, -W)[1] - 27, "PLAN OF DECK (girders below shown dashed)", sc)
     # long section
     h_plan = 2 * W * 1000 / sc
-    zy = yp - h_plan / 2 - 27 - 34 - (D + inp.kerb_depth) * 1000 / sc
+    zy = yp - h_plan / 2 - 27 - 34 - (D + inp.edge_height) * 1000 / sc
     V = View(sh, ox, zy, sc)
     V.box(-e, 0, L + e, D, "CONCRETE", fill=CON)
-    V.box(-e, D, L + e, D + inp.kerb_depth, "CONCRETE", fill="#fafaf8", w=0.25)
+    V.box(-e, D, L + e, D + inp.edge_height, "CONCRETE", fill="#fafaf8", w=0.25)
     V.line([(-e, D - t), (L + e, D - t)], "HIDDEN")
     for x in G["cg"]:
         V.box(x - G["cgw"] / 2, D - G["Dc"], x + G["cgw"] / 2, D - t, "HIDDEN", fill=GREY)
     for x in (0, L):
         V.box(x - bl / 2, -0.06, x + bl / 2, 0, "CONCRETE", fill="#2f3a45")
-        V.line([(x, -0.4), (x, D + inp.kerb_depth + 0.3)], "CENTRE")
+        V.line([(x, -0.4), (x, D + inp.edge_height + 0.3)], "CENTRE")
     V.dim((-e, -0.06), (0, -0.06), -14); V.dim((0, -0.06), (L, -0.06), -14, f"{L * 1000:.0f} c/c OF BEARINGS"); V.dim((L, -0.06), (L + e, -0.06), -14)
-    V.dim((-e, 0), (-e, D), -8); V.dim((L + e, D), (L + e, D + inp.kerb_depth), 7); V.dim((L + e, D - t), (L + e, D), 15); V.dim((L + e, 0), (L + e, D), 24)
-    cut_mark(V, xd, -0.06, D + inp.kerb_depth, "deck", 23)
+    V.dim((-e, 0), (-e, D), -8); V.dim((L + e, D), (L + e, D + inp.edge_height), 7); V.dim((L + e, D - t), (L + e, D), 15); V.dim((L + e, 0), (L + e, D), 24)
+    cut_mark(V, xd, -0.06, D + inp.edge_height, "deck", 23)
     vt(sh, "long", V(L / 2, 0)[0], V(0, -0.06)[1] - 40, f"LONG SECTION THROUGH GIRDER MG{len(ys)}", sc)
     # cross-section
     s2 = fit(2 * W, 292)
     cxx = 660
-    V = View(sh, cxx, Y1 - 34 - (D + inp.kerb_depth) * 1000 / s2, s2)
+    V = View(sh, cxx, Y1 - 34 - (D + inp.edge_height) * 1000 / s2, s2)
     V.line(deck_profile(ctx), "CONCRETE", close=True, fill=CON, w=0.5)
     for a, b in zip(ys[:-1], ys[1:]):
         V.box(a + bw / 2, D - G["Dc"], b - bw / 2, D - t - G["haunch"], "HIDDEN", fill="#f8f8f6")
         px, py = V((a + b) / 2, D * 0.33); sh.text(px, py, "CROSS GIRDER", 2.3, "m"); sh.text(px, py - 4, "BEYOND", 2.3, "m")
-    kerbs(ctx, V)
+    barriers(ctx, V)
     cw = inp.carriageway / 2
     V.box(-cw, D, cw, D + inp.wearing_coat, "THIN", fill="#8a8a8a")
     for i, y in enumerate(ys):
         V.box(y - bw / 2 - 0.02, -0.06, y + bw / 2 + 0.02, 0, "CONCRETE", fill="#2f3a45")
         V.line([(y, -0.25), (y, D + 0.25)], "CENTRE")
         px, py = V(y, -0.06); sh.text(px, py - 21, f"MG{i + 1}", 2.6, "m", bold=True)
-    zt = D + inp.kerb_depth
+    zt = D + inp.edge_height
     lv = [-W, -cw, cw, W]
     for p, q in zip(lv[:-1], lv[1:]):
         V.dim((p, zt), (q, zt), 9, f"{(q - p) * 1000:.0f}" + (" CARRIAGEWAY" if p == -cw else ""))
@@ -356,18 +366,18 @@ def sheet_ga(ctx, no):
     vol_g = len(ys) * bw * (D - t) * (L + 2 * e) + len(ys) * 0
     vol_s = (2 * W * t + 2 * (W - ys[-1] - bw / 2) * (inp.cantilever_root_thickness - t) / 2 + (len(ys) - 1) * G["haunch"] ** 2) * (L + 2 * e)
     vol_c = len(G["cg"]) * (len(ys) - 1) * (ys[1] - ys[0] - bw) * G["cgw"] * (G["Dc"] - t)
-    vol_k = 2 * inp.kerb_width * inp.kerb_depth * (L + 2 * e)
+    vol_k = 2 * ctx.res["barrier"]["area"] * (L + 2 * e)
     sh.text(505, yy + 5, "MEMBER SIZES", 3, bold=True)
     y2 = sh.table(505, yy, [42, 30, 30, 30, 22], [
         ["<Member", "Width", "Depth", "Length", "No."],
         ["<Main girder MG", f"{bw * 1000:.0f}", f"{D * 1000:.0f}", f"{(L + 2 * e) * 1000:.0f}", len(ys)],
         ["<Cross girder CG", f"{G['cgw'] * 1000:.0f}", f"{G['Dc'] * 1000:.0f}", f"{(ys[1] - ys[0] - bw) * 1000:.0f} clear", f"{len(G['cg'])} lines"],
         ["<Deck slab", f"{2 * W * 1000:.0f}", f"{t * 1000:.0f}", f"{(L + 2 * e) * 1000:.0f}", 1],
-        ["<Kerb", f"{inp.kerb_width * 1000:.0f}", f"{inp.kerb_depth * 1000:.0f}", f"{(L + 2 * e) * 1000:.0f}", 2]])
+        ["<Crash barrier", f"{BR.BASE * 1000:.0f}", f"{inp.edge_height * 1000:.0f}", f"{(L + 2 * e) * 1000:.0f}", 2]])
     sh.text(670, yy + 5, "CONCRETE QUANTITY (net, m³)", 3, bold=True)
     tot = vol_g + vol_s + vol_c + vol_k
     sh.table(670, yy, [90, 36], [["<Item", "m³"], ["<Main girders below slab", f"{vol_g:.2f}"], ["<Deck slab with fillets and cantilever taper", f"{vol_s:.2f}"],
-                                 ["<Cross girders below slab", f"{vol_c:.2f}"], ["<Kerbs", f"{vol_k:.2f}"], ["<TOTAL", f"{tot:.2f}"]])
+                                 ["<Cross girders below slab", f"{vol_c:.2f}"], [f"<Crash barriers, M{BR.FCK:.0f}", f"{vol_k:.2f}"], ["<TOTAL", f"{tot:.2f}"]])
     y2 -= 14
     sh.text(505, y2, "NOTES", 3, bold=True); y2 -= 6
     for i, n in enumerate(["Read with the reinforcement drawings and the bar bending schedule (last sheet).",
@@ -798,13 +808,13 @@ def sheet_slab(ctx, no):
         vt(sh, "botplan" if k == 0 else "topplan", V(L / 2, 0)[0], yc - hp / 2 - 27, ttl, sc)
     # cross-section with all slab bars
     s2 = fit(2 * W, 660)
-    yo = yc - hp / 2 - 24 - 72 - 0.35 * 1000 / s2
+    yo = yc - hp / 2 - 24 - max(72, 26 + inp.edge_height * 1000 / s2) - 0.35 * 1000 / s2
     V = View(sh, (X0 + X1) / 2, yo - (D - t) * 1000 / s2 + 0, s2)
     zcut = D - t - 0.30
     P = [p for p in deck_profile(ctx)]
     Q = [(y, max(z, zcut)) for y, z in P]
     V.line(Q, "CONCRETE", close=True, fill=CON, w=0.45)
-    kerbs(ctx, V, "#f6f6f3")
+    barriers(ctx, V, "#f6f6f3")
     xcut = L / 2 + 0.03
     for (y, z), b in ctx.cut(0, xcut, layers=("Deck slab bottom bars", "Deck slab top bars")):
         V.dot(y, z, b["dia"], BAR_LAYER[b["layer"]])
@@ -819,18 +829,19 @@ def sheet_slab(ctx, no):
             V.bar([(y - hw, G["z_t1"]), (y + hw, G["z_t1"])], inp.slab_bar_mm, "RB-SLAB-TOP")
     for y in ys:                                          # webs carry on downwards
         sh.break_line(V(y - bw / 2, zcut), V(y + bw / 2, zcut), 3, 1.6)
-    a, b = V(W - 0.80, D - t - 0.04), V(W + 0.03, D + inp.kerb_depth + 0.03)
+    a, b = V(W - 0.80, D - t - 0.04), V(W + 0.03, D + inp.edge_height + 0.03)
     sh.detail_box(a[0], a[1], b[0], b[1], b[0] + 12, b[1] + 6, VIEWS["edge"])
-    z = ctx.zones["r_edge"]; a, b = V(z[2] - 0.03, zcut - 0.05), V(z[3], D + inp.kerb_depth + 0.03)
+    sh.detail_box(a[0], a[1], b[0], b[1], b[0] + 12, b[1] - 8, VIEWS["bsec"])
+    z = ctx.zones["r_edge"]; a, b = V(z[2] - 0.03, zcut - 0.05), V(z[3], D + inp.edge_height + 0.03)
     sh.detail_box(a[0], a[1], b[0], b[1], a[0] - 12, b[1] + 6, VIEWS["r_edge"])
     z = ctx.zones["r_over"]; a, b = V(z[2], zcut - 0.05), V(z[3], D + 0.05)
-    yk = V(0, D + inp.kerb_depth)[1] + 16
+    yk = V(0, D + 0.30)[1] + 16
     sh.detail_box(a[0], a[1], b[0], b[1], a[0], yk, VIEWS["over"]); sh.detail_box(a[0], a[1], b[0], b[1], b[0], yk, VIEWS["r_over"])
-    yt = V(0, D + inp.kerb_depth)[1] + 6
+    yt = V(0, D + 0.30)[1] + 6
     dt = V(0, D)[1] + 8
     if G["x_S3"]:
         V.dim((-W, D), (-inner, D), yt - V(0, D)[1], f"S3: {(W - inner) * 1000:.0f} from the deck edge")
-        x = -W + (W - inp.kerb_width) * 0 + inp.kerb_width + 0.35
+        x = -W + inp.edge_width + 0.35
         sh.callout([V(x, G["z_t1"])], V(x, 0)[0], dt + 1, "S3", f"Ø{inp.slab_bar_mm:.0f} @ {ctx.sp('S3')}", "RB-SLAB-TOP")
     if G["x_S4"]:
         y = ys[1]
@@ -857,7 +868,7 @@ def sheet_slab(ctx, no):
          "Start bars not more than 50 mm plus half a spacing from the slab end. Share any left-over length equally between both ends.",
          f"Laps: S2 and S5 {G['ls_10'] * 1000:.0f} mm; alternate bars are turned end for end so that only half the bars lap at one place.",
          "Do not walk on the top steel: a drop of 20 mm in the cantilever bars S3 lowers their strength by about " + f"{2000 / ctx.res['cantilever']['d']:.0f}%.",
-         "Leave kerb starter bars, drainage spouts, railing inserts and expansion joint recesses as per the HOLD list before concreting."]
+         f"Fix the crash barrier bars K1, K2 and K3 (sheet {VIEWS['bsec'][1]}) with the slab steel. Leave drainage spouts and expansion joint recesses as per the HOLD list."]
     for i, n in enumerate(N, 1):
         if i == 4:
             y = y0
@@ -875,7 +886,7 @@ def sheet_slab_details(ctx, no):
     slab_layers = ("Deck slab bottom bars", "Deck slab top bars")
     # edge detail
     sd = 5
-    V = View(sh, X0 + 232, Y1 - 40 - (D + inp.kerb_depth) * 1000 / sd, sd)
+    V = View(sh, X0 + 232, Y1 - 34 - (D + 0.40) * 1000 / sd, sd)
     y1 = W - 0.80
     slope = (inp.cantilever_root_thickness - t) / max(W - ys[-1] - bw / 2, 0.01)
     zb = lambda y: D - t - slope * (W - y)
@@ -883,18 +894,24 @@ def sheet_slab_details(ctx, no):
     V.line([(y1 - W, D), (0, D), (0, D - t), (y1 - W, zb(y1))], "CONCRETE", w=0.5)
     V.line([(y1 - W, D), (y1 - W, zb(y1))], "CONCRETE", w=0.6, stroke=False)
     sh.break_line(V(y1 - W, zb(y1)), V(y1 - W, D), 5, 2.6)
-    V.box(-inp.kerb_width, D, 0, D + inp.kerb_depth, "CONCRETE", fill="#f6f6f3")
-    x, y = V(-inp.kerb_width / 2, D + inp.kerb_depth / 2)
-    sh.text(x, y + 2.5, "KERB STEEL: HOLD", 2.4, "m", bold=True, layer="HOLD"); sh.text(x, y - 2.5, "(not designed)", 2.2, "m", layer="HOLD")
+    zk = 0.40                                              # the barrier is cut off here; its own sheet shows all of it
+    Pb = [(-u, D + min(z, zk)) for u, z in BR.profile(inp)]
+    f_ = (inp.wearing_coat + BR.KINK - zk) / 0.25 if zk < inp.wearing_coat + BR.KINK else 0
+    Pb = [(-0.10, D), (-0.55, D), (-0.55, D + inp.wearing_coat + BR.TOE), (-0.375 - 0.175 * f_, D + zk), (-BR.u_outer(inp, zk), D + zk)]
+    V.line(Pb, "CONCRETE", close=True, fill="#f6f6f3", stroke=False); V.line(Pb[1:4], "CONCRETE", w=0.5); V.line([Pb[4], Pb[0]], "CONCRETE", w=0.5)
+    sh.break_line(V(*Pb[3]), V(*Pb[4]), 5, 2.6)
+    barrier_bars_2d(ctx, V, zk)
+    x, y = V(-0.10, D + zk)
+    sh.para(x + 14, y - 2, f"Crash barrier and its bars: view {VIEWS['bsec'][0]} / sheet {VIEWS['bsec'][1]}", 50, 2.3)
     V.bar([(y1 - W, G["z_b1"]), (-G["sc"], G["z_b1"])], inp.slab_bar_mm, "RB-SLAB-BOT")
     V.bar([(-G["sc"], G["z_t1"] - G["s3leg"]), (-G["sc"], G["z_t1"]), (y1 - W, G["z_t1"])], inp.slab_bar_mm, "RB-SLAB-TOP")
     for (yy, z), b in ctx.cut(0, xcut, layers=slab_layers):
         if yy > y1:
             V.dot(yy - W, z, b["dia"], BAR_LAYER[b["layer"]])
     V.dim((0, D - t), (0, D), 7); V.dim((0, G["z_t1"] - G["s3leg"]), (0, G["z_t1"]), 15, f"{G['s3leg'] * 1000:.0f}")
-    V.dim((-inp.kerb_width, D + inp.kerb_depth), (0, D + inp.kerb_depth), 6)
+    V.dim((-BR.WIDTH, D + zk), (-BR.EDGE_GAP, D + zk), 7, "450"); V.dim((-BR.EDGE_GAP, D + zk), (0, D + zk), 7, "100")
     V.dim((-0.655, G["z_t1"] + inp.slab_bar_mm / 2000), (-0.655, D), -3, f"cover {inp.slab_cover_mm:.0f}")
-    for m_, a_, z_, l_ in (("S3", -0.40, G["z_t1"], "RB-SLAB-TOP"), ("S1", -0.40, G["z_b1"], "RB-SLAB-BOT")):
+    for m_, a_, z_, l_ in (("S3", -0.27, G["z_t1"], "RB-SLAB-TOP"), ("S1", -0.50, G["z_b1"], "RB-SLAB-BOT")):
         sh.callout([V(a_, z_)], V(a_, 0)[0] + 6, V(0, D - t / 2)[1], m_, "", l_) if m_ == "S3" else sh.callout([V(a_ - 0.15, z_)], V(a_ - 0.15, 0)[0] + 6, V(0, D - t / 2)[1], m_, "", l_)
     vt(sh, "edge", V(-0.42, 0)[0], V(0, zb(y1))[1] - 14, "DECK EDGE, SECTION", sd)
     # slab over the inner girder
@@ -947,7 +964,7 @@ def sheet_slab_details(ctx, no):
                            "S5 bars lie below S3 and S4. S2 bars lie on S1.",
                            f"Keep the top steel up on chairs {chair:.0f} mm high.",
                            "The top of the girder links and the hanger bars lie inside the slab. Fix the girder cage before the slab steel.",
-                           "Kerb starter bars must be tied in before the slab is cast. They are on the HOLD list."], 1):
+                           "Barrier bars K1, K2 and K3 must be tied in before the slab is cast."], 1):
         y = sh.para(x, y, n, X1 - x - 3, 2.6, bullet=f"{i}.") - 2
     key_view(ctx, sh, KX, KY, KW, KH, {"slab"}, "Orange: deck slab. 2, 4: parts shown in 3D", zones=[("2", ctx.zones["r_edge"]), ("4", ctx.zones["r_over"])])
     return sh
@@ -1120,6 +1137,160 @@ def sheet_junction(ctx, no):
     return sh
 
 
+def barrier_bars_2d(ctx, V, zmax=9.0, w=None):
+    """Barrier bars on a section with the deck edge at y = 0 and the deck to the left (y = -u)."""
+    G, D = ctx.G, ctx.G["D"]
+    b = ctx.res["barrier"]
+    for m, dia in (("K1", b["dia"]), ("K2", b["dia_o"]), ("K3", b["dia_f"])):
+        P = []
+        for p, q in zip(G["bar_paths"][m][:-1], G["bar_paths"][m][1:]):
+            if p[1] >= zmax:
+                break
+            P.append(p) if not P else None
+            f = 1.0 if q[1] <= zmax else (zmax - p[1]) / (q[1] - p[1])
+            P.append((p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])))
+        V.bar([(-u, D + z) for u, z in P], dia, "RB-BARRIER")
+    for u, z in G["bar_k4"] + G["bar_k5"]:
+        if z < zmax - 0.01:
+            V.dot(-u, D + z, b["dia_l"], "RB-BARRIER")
+
+
+def sheet_barrier(ctx, no):
+    """Crash barrier: section with bars, 3D view at a joint, elevation of a panel, joint and bar shapes."""
+    inp, G = ctx.inp, ctx.G
+    sh = Sheet(no, SHEETS[no - 1][1])
+    b = ctx.res["barrier"]
+    W, D, t, ys, bw = G["W"], G["D"], G["t"], G["ys"], G["bw"]
+    wc, h, cv = inp.wearing_coat, b["H"], BR.cover(inp)
+    # section
+    sd = 5
+    V = View(sh, X0 + 200, Y1 - 34 - (D + h) * 1000 / sd, sd)
+    y1 = 0.88
+    slope = (inp.cantilever_root_thickness - t) / max(W - ys[-1] - bw / 2, 0.01)
+    zb = D - t - slope * y1
+    V.line([(-y1, D), (0, D), (0, D - t), (-y1, zb)], "CONCRETE", close=True, fill=CON, stroke=False)
+    V.line([(-y1, D), (0, D), (0, D - t), (-y1, zb)], "CONCRETE", w=0.5)
+    V.box(-y1, D, -BR.WIDTH, D + wc, "THIN", fill="#c9c9c9")
+    sh.break_line(V(-y1, zb), V(-y1, D), 5, 2.6)
+    V.line([(-u, D + z) for u, z in BR.profile(inp)], "CONCRETE", close=True, fill="#f6f6f3", w=0.5)
+    sb = inp.slab_bar_mm
+    V.bar([(-y1, G["z_b1"]), (-G["sc"], G["z_b1"])], sb, "RB-SLAB-BOT")
+    V.bar([(-G["sc"], G["z_t1"] - G["s3leg"]), (-G["sc"], G["z_t1"]), (-y1, G["z_t1"])], sb, "RB-SLAB-TOP")
+    for (yy, z), q in ctx.cut(0, inp.span / 2 + 0.03, layers=("Deck slab bottom bars", "Deck slab top bars")):
+        if yy > W - y1:
+            V.dot(yy - W, z, q["dia"], BAR_LAYER[q["layer"]])
+    barrier_bars_2d(ctx, V)
+    xr = V(0, 0)[0]
+    K = G["bar_paths"]
+    co = lambda tg, x, y, m, ds, l="RB-BARRIER", side="r": sh.callout(tg, x, y, m, ds, l, side)
+    k2 = lambda z: -BR.u_outer(inp, z, b["dia_o"], cv)
+    k1 = lambda z: -BR.u_main(inp, z, b["dia"])
+    co([V(k2(0.95), D + 0.95)], xr + 34, V(0, D + 1.02)[1], "K2", f"Ø{b['dia_o']} @ {b['s']:.0f}")
+    out4 = [p for p in G["bar_k4"] if p[0] < 0.25][1:3]
+    co([V(-u, D + z) for u, z in out4], xr + 34, V(0, D + 0.62)[1], "K4", f"Ø{b['dia_l']} @ {ctx.sp('K4')}\neach face")
+    co([V(-u, D + z) for u, z in G["bar_k5"]], xr + 34, V(0, D + 0.17)[1], "K5", f"3-Ø{b['dia_l']}, below\nthe joint")
+    xl = V(-0.80, 0)[0]
+    co([V(k1(0.80), D + 0.80)], xl, V(0, D + 0.92)[1], "K1", f"Ø{b['dia']} @ {b['s']:.0f}", side="l")
+    z3 = K["K3"][2][1] + 0.12
+    co([V(-(K["K3"][2][0] - 0.7 * 0.12), D + z3)], xl, V(0, D + 0.52)[1], "K3", f"Ø{b['dia_f']} @ {b['s']:.0f}", side="l")
+    co([V(-0.72, G["z_t1"])], V(-0.72, 0)[0], V(0, D + 0.24)[1], "S3", "", "RB-SLAB-TOP")
+    co([V(-0.66, G["z_b1"])], V(-0.66, 0)[0] + 6, V(0, zb)[1] - 11, "S1", "", "RB-SLAB-BOT")
+    zt = D + h
+    V.dim((-0.325, zt), (-0.15, zt), 7, "175")
+    V.dim((-BR.WIDTH, D - t), (-BR.EDGE_GAP, D - t), -20, "450"); V.dim((-BR.EDGE_GAP, D - t), (0, D - t), -20, "100")
+    V.dim((0, D - t), (0, D), 7); V.dim((0, D), (0, D + wc), 7, f"{wc * 1000:.0f}"); V.dim((0, D + wc), (0, zt), 14, "1100 above the road")
+    V.dim((-BR.WIDTH, D + wc), (-BR.WIDTH, D + wc + 0.10), -5, "100"); V.dim((-BR.WIDTH, D + wc + 0.10), (-BR.WIDTH, D + wc + 0.35), -5, "250"); V.dim((-BR.WIDTH, D + wc + 0.35), (-BR.WIDTH, zt), -5, "750")
+    zf = K["K1"][0][1]
+    V.dim((-0.02, D + zf), (-0.02, D), -7, f"{-zf * 1000:.0f}")
+    vt(sh, "bsec", V(-0.42, 0)[0], V(0, zb)[1] - 33, "CRASH BARRIER, SECTION", sd)
+    # 3D
+    bars_3d(ctx, sh, "r_bar", (X0 + 296, 262, X1, 584))
+    # elevation of one panel, seen from the road
+    J = G["bar_joints"]
+    i = max(1, len(J) // 2 - 1) if len(J) > 3 else 1
+    ja, jb = J[i], J[i + 1]
+    xa, xb = ja - 0.38, jb + 0.38
+    se = fit(xb - xa, 215)
+    V = View(sh, X0 + 40 - xa * 1000 / se + 0, Y0 + 62 - D * 1000 / se, se)
+    zj = D + wc + BR.JOINT_ABOVE_ROAD
+    V.box(xa, D - t, xb, D, "CONCRETE", fill=CON, stroke=False); V.line([(xa, D), (xb, D)], "CONCRETE", w=0.35); V.line([(xa, D - t), (xb, D - t)], "CONCRETE", w=0.5)
+    V.box(xa, D, xb, zt, "CONCRETE", fill="#f6f6f3", stroke=False); V.line([(xa, zt), (xb, zt)], "CONCRETE", w=0.5)
+    for z_ in (wc + BR.TOE, wc + BR.KINK):
+        V.line([(xa, D + z_), (xb, D + z_)], "THIN")
+    V.line([(xa, D + wc), (xb, D + wc)], "CENTRE")
+    for q in (xa, xb):
+        sh.break_line(V(q, D - t), V(q, zt), 4, 2.2)
+    for q in (ja, jb):
+        V.box(q - 0.01, zj, q + 0.01, zt, "CONCRETE", fill="#ffffff", w=0.4)
+    for q in ctx.bars:
+        if q["layer"] == "Crash barrier bars" and q["pts"][0][1] < 0:
+            if q["geom"]["type"] == "path":
+                if q["base"] == "K1" and xa < q["pts"][0][0] < xb:
+                    V.bar([(q["pts"][0][0], q["pts"][1][2]), (q["pts"][0][0], q["pts"][-1][2])], q["dia"], "RB-BARRIER", 0.25)
+            elif max(q["pts"][0][0], xa) < min(q["pts"][1][0], xb) and (q["pts"][0][1] + W > 0.24 or q["base"] == "K5"):
+                V.bar([(max(q["pts"][0][0], xa), q["pts"][0][2]), (min(q["pts"][1][0], xb), q["pts"][0][2])], q["dia"], "RB-BARRIER", 0.2)
+    V.dim((ja, zt), (jb, zt), 9, f"{(jb - ja) * 1000:.0f} PANEL ({b['n_panels']} panels each side)")
+    ins = [x for x in G["bar_sets"] if ja < x < jb]
+    V.dim((ins[0], D - t), (ins[-1], D - t), -8, f"{len(ins)} sets of K1, K2, K3 @ {b['s']:.0f} max" if len(ins) > 1 else None)
+    V.dim((ja, D - t), (ins[0], D - t), -8); V.dim((ins[-1], D - t), (jb, D - t), -8)
+    p, q = V(ja - 0.30, D - t + 0.02), V(ja + 0.30, zt + 0.04)
+    z_ = ctx.zones["r_bar"]
+    p, q = V(jb - 0.30, D - t - 0.03), V(jb + 0.30, zt + 0.05)
+    sh.detail_box(p[0], p[1], q[0], q[1], q[0] + 10, q[1] + 4, VIEWS["r_bar"])
+    p, q = V(ja - 0.22, D + 0.85), V(ja + 0.20, D + 0.85)
+    sh.section_line((p[0] - 12, p[1]), (q[0] + 2, q[1]), (0, -1), VIEWS["bjoint"], tail=3)
+    vt(sh, "belev", V((ja + jb) / 2, 0)[0], V(0, D - t)[1] - 25, "ELEVATION OF A PANEL, TRAFFIC FACE", se)
+    # joint, cut 0.85 m above the slab, seen from above
+    sj = 5
+    V = View(sh, X0 + 362, Y0 + 84, sj)
+    zc = 0.85
+    uo, ui = BR.u_outer(inp, zc), BR.u_main(inp, zc, 0) + cv * math.hypot(1, 0.0667)
+    for sg in (-1, 1):
+        a_, b_ = sorted((sg * 0.01, sg * 0.30))
+        V.box(a_, uo, b_, ui, "CONCRETE", fill="#f6f6f3", stroke=False)
+        V.line([(sg * 0.30, uo), (sg * 0.01, uo), (sg * 0.01, ui), (sg * 0.30, ui)], "CONCRETE", w=0.5)
+        sh.break_line(V(sg * 0.30, uo), V(sg * 0.30, ui), 5, 2.4)
+        for u, dia in ((-k1(zc) - (b["dia"] + b["dia_l"]) / 2000 - 0.001, b["dia_l"]), (-k2(zc) + (b["dia_o"] + b["dia_l"]) / 2000 + 0.001, b["dia_l"])):
+            V.bar([(sg * (0.01 + cv), u), (sg * 0.30, u)], dia, "RB-BARRIER")
+    V.box(-0.01, uo, 0.01, ui, "THIN", fill="#8a8a8a")
+    j0 = J[len(J) // 2]
+    for x in G["bar_sets"]:
+        if abs(x - j0) < 0.30:
+            sn = 1 if x < inp.span / 2 else -1
+            V.dot(x - j0 + sn * 0.015, -k1(zc), b["dia"], "RB-BARRIER"); V.dot(x - j0 - sn * 0.014, -k2(zc), b["dia_o"], "RB-BARRIER")
+    V.dim((-0.01, ui), (0.01, ui), 14, "20")
+    x_, y_ = V(0, (uo + ui) / 2)
+    sh.note(x_, y_, x_ + 16, V(0, uo)[1] - 9, "Soft joint filler, sealed at the faces")
+    V.dim((0.01, ui), (0.01 + cv, ui), 7, f"{cv * 1000:.0f}")
+    vt(sh, "bjoint", V(0, 0)[0], V(0, uo)[1] - 25, "JOINT, SEEN FROM ABOVE", sj)
+    sh.para(X0 + 306, Y0 + 178, "The joint goes from the top down to 25 mm above the road. The strip below it is cast solid along the whole bridge.", 118, 2.3)
+    # bar shapes to scale
+    x0, yb, sb_ = X0 + 446, Y0 + 72, 12.5
+    sh.text(x0 - 4, 250, "BAR SHAPES (centre lines, scale 1:12.5)", 3, bold=True)
+    for m, dx in (("K1", 30), ("K2", 112), ("K3", 178)):
+        P, r = K[m], ctx.base[m][0]
+        um = P[1][0]
+        Q = [(x0 + dx - (u - um) * 1000 / sb_, yb + z * 1000 / sb_) for u, z in P]
+        sh.line(Q, "RB-BARRIER", w=0.8)
+        for k, (p, q) in enumerate(zip(Q[:-1], Q[1:])):
+            xm, ym = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+            sh.text(xm + (0 if k == 0 else 4), ym - 3.5 if k == 0 else ym, str(r["geom"]["seg"][k]), 2.4, "m" if k == 0 else "l")
+        sh.mark(x0 + dx - 8, yb - 32, m, "RB-BARRIER")
+        sh.text(x0 + dx - 2, yb - 30, f"Ø{r['Bar (mm)']}, {r['No.']} no.", 2.3); sh.text(x0 + dx - 2, yb - 34.5, f"cut {r['Cutting length (m)'] * 1000:.0f}", 2.3)
+    # notes
+    x, y = 729, 252
+    sh.text(x, y, "FIXING NOTES", 3.2, bold=True); y -= 6.5
+    for i, n in enumerate([f"Concrete M{BR.FCK:.0f} for the barrier, cover {cv * 1000:.0f}.",
+                           "Tie K1 with K3 on one side of an S3 bar and K2 on the other side, before the slab is cast. Feet rest on the bottom mat.",
+                           "Do not cut or bend these bars to suit the slab pour. Hold them with a template.",
+                           "Roughen and clean the slab under the barrier. Cast the barrier after the slab staging is removed.",
+                           "K4 stops 40 from every joint. K5 runs through.",
+                           "At the abutments leave the same gap as the deck expansion joint."], 1):
+        y = sh.para(x, y, n, X1 - x - 3, 2.35, bullet=f"{i}.") - 1.3
+    key_view(ctx, sh, KX, KY, KW, KH, {"barrier"}, "Orange: crash barriers. 2: joint shown in 3D", zones=[("2", ctx.zones["r_bar"])])
+    return sh
+
+
 def junction_concrete(ctx, sh, area):
     """The concrete where a cross girder meets two main girders, seen from below."""
     G = ctx.G
@@ -1145,8 +1316,10 @@ def _deck_solid(ctx, iso, xa, xb, col="#d9d8d2", slab=True):
     iso.prism(P, xa, xb, col)
     if slab:
         for sg in (-1, 1):
-            a, b = sorted((sg * G["W"], sg * (G["W"] - inp.kerb_width)))
-            iso.box(xa, xb, a, b, G["D"], G["D"] + inp.kerb_depth, "#e6e5df")
+            pr = [(sg * (G["W"] - u), G["D"] + z) for u, z in BR.profile(inp)]
+            cuts = [xa] + [v for q in G["bar_joints"][1:-1] for v in (q - 0.01, q + 0.01) if xa < v < xb] + [xb]
+            for p, q in zip(cuts[::2], cuts[1::2]):
+                iso.prism(pr, p, q, "#e6e5df")
         c = inp.carriageway / 2
         iso.box(xa, xb, -c, c, G["D"], G["D"] + inp.wearing_coat, "#77777a")
     for x in G["cg"]:
@@ -1168,7 +1341,7 @@ def sheet_iso(ctx, no):
     A.render(sh, X0 + 5, 310, 385, 225); B.render(sh, X0 + 415, 310, 385, 225)
     vt(sh, "iso_a", X0 + 245, 302, "ISOMETRIC FROM ABOVE", "NOT TO SCALE"); vt(sh, "iso_b", X0 + 607, 302, "ISOMETRIC FROM BELOW", "NOT TO SCALE")
     n = lambda I, p, dx, dy, s, side="r": sh.note(*I.at(p), I.at(p)[0] + dx, I.at(p)[1] + dy, s, side, bg=True)
-    n(A, (L * 0.45, -W + inp.kerb_width / 2, D + inp.kerb_depth), 25, -45, f"Kerb {inp.kerb_width * 1000:.0f} x {inp.kerb_depth * 1000:.0f}")
+    n(A, (L * 0.45, -W + 0.23, D + inp.edge_height), 25, -52, "Crash barrier, 1100 above the road,\nin panels with 20 mm joints")
     n(A, (L * 0.55, 0, D + inp.wearing_coat), -30, 25, f"Wearing coat {inp.wearing_coat * 1000:.0f}\non slab {G['t'] * 1000:.0f} thick", "l")
     n(A, (-e, ys[0], D * 0.35), -34, 6, f"Main girder MG1\n{bw * 1000:.0f} x {D * 1000:.0f}", "l")
     n(B, (-e, ys[0], D * 0.3), 18, -8, f"Main girders {bw * 1000:.0f} x {D * 1000:.0f}")
@@ -1181,12 +1354,12 @@ def sheet_iso(ctx, no):
     C.prism(P, -e + 0.0, x1, "#d9d8d2")
     _deck_solid(ctx, C, x1, min(L + e, x1 + 2.6))
     C.render(sh, X0 + 5, Y0 + 26, 385, 205)
-    vt(sh, "iso_end", X0 + 197, Y0 + 14, "END PART WITHOUT KERBS AND WEARING COAT", "NOT TO SCALE")
-    cz = [A.at((x_, y_, z_)) for x_ in (-e, x1) for y_, z_ in ((-W, D - G["t"]), (W, D - G["t"]), (-W, D + inp.kerb_depth), (W, D + inp.kerb_depth))] + [A.at((-e, ys[0] - bw / 2, -0.06))]
+    vt(sh, "iso_end", X0 + 197, Y0 + 14, "END PART WITHOUT BARRIERS AND WEARING COAT", "NOT TO SCALE")
+    cz = [A.at((x_, y_, z_)) for x_ in (-e, x1) for y_, z_ in ((-W, D - G["t"]), (W, D - G["t"]), (-W, D + inp.edge_height), (W, D + inp.edge_height))] + [A.at((-e, ys[0] - bw / 2, -0.06))]
     a = (min(p[0] for p in cz) - 2, min(p[1] for p in cz) - 2, max(p[0] for p in cz) + 2, max(p[1] for p in cz) + 2)
     sh.detail_box(*a, a[0] + 12, a[3] + 9, VIEWS["iso_end"])
     n(C, (x1 * 0.4, 0, D), -20, 32, "Top of structural concrete", "l")
-    n(C, (x1, -W + inp.kerb_width / 2, D + inp.kerb_depth * 0.5), -40, 28, "Kerb cast after the slab", "l")
+    n(C, (x1, -W + 0.30, D + inp.edge_height * 0.5), -40, 22, "Barrier cast after the slab", "l")
     yy0, yy1 = ys[0], ys[1]
     xa, xb = cg - 1.0, cg + 1.0
     cz = [B.at((x_, y_, z_)) for x_ in (xa, xb) for y_ in (yy0 - bw / 2, yy1 + bw / 2) for z_ in (0, D)]
@@ -1268,6 +1441,14 @@ def _host(ctx, iso, box, slab_y=None):
         P = [p for i, p in enumerate(Q) if max(abs(p[0] - Q[i - 1][0]), abs(p[1] - Q[i - 1][1])) > 1e-6]
     pen = ("CONCRETE", 0.35)
     iso.prism(P, x0, x1, "#9fb2c4", alpha=0.17, pen=pen)
+    if box[5] > G["D"] + 0.05:                                           # crash barrier on the edge y = -W, in panels
+        inp = ctx.inp
+        pr = [(-G["W"] + u, G["D"] + z) for u, z in BR.profile(inp)]
+        cuts = [x0] + [v for q in G["bar_joints"][1:-1] for v in (q - 0.01, q + 0.01) if x0 < v < x1] + [x1]
+        for p, q in zip(cuts[::2], cuts[1::2]):
+            iso.prism(pr, p, q, "#9fb2c4", alpha=0.17, pen=pen)
+        for p, q in zip(cuts[1:-1:2], cuts[2:-1:2]):
+            iso.box(p, q, -G["W"] + 0.10, -G["W"] + 0.55, G["D"], G["D"] + inp.wearing_coat + 0.025, "#9fb2c4", alpha=0.17, pen=pen)
     for x in G["cg"]:
         a, b = max(x - G["cgw"] / 2, x0), min(x + G["cgw"] / 2, x1)
         if b - a > 0.02:
@@ -1294,7 +1475,10 @@ def zones_3d(ctx):
     g = 1 if len(ys) > 2 else 0
     m = min(0.30, (inp.girder_spacing - bw) / 3)
     xm = min((c for c in [L / 2 + 0.25 * k for k in range(-8, 9)]), key=lambda c: abs(c - L / 2) if all(abs(c - q) > 0.80 + G["cgw"] / 2 for q in G["cg"]) else 9)
-    return {"r_end": (-e, 1.6, ys[0] - bw / 2 - m, ys[0] + bw / 2 + m, 0, D),
+    J = G["bar_joints"]
+    xj = J[len(J) // 2]
+    return {"r_bar": (xj - 0.55, xj + 0.55, -W, -W + 0.95, D - G["t"], D + inp.edge_height),
+            "r_end": (-e, 1.6, ys[0] - bw / 2 - m, ys[0] + bw / 2 + m, 0, D),
             "r_edge": (xm - 0.75, xm + 0.75, -W, ys[0] + bw / 2 + 0.75, D - G["t"] - 0.45, D),
             "r_over": (xm - 0.60, xm + 0.60, ys[1] - min(0.75, inp.girder_spacing / 2 - 0.05), ys[1] + min(0.75, inp.girder_spacing / 2 - 0.05), D - G["t"] - G["haunch"] - 0.14, D),
             "r_junc": (cg - 0.65, cg + 0.65, ys[0] - bw / 2 - 0.10, ys[0] + bw / 2 + 0.95, 0, D),
@@ -1318,7 +1502,9 @@ def bars_3d(ctx, sh, key, cell):
         "r_end": dict(title="GIRDER END AT BEARING, MG1, 3D", az=52, el=24, skip=lambda b: b["layer"].startswith("Deck"),
                       where="MG1 at bearing line CG1", brk="x1", foot="Slab bars and cross girder bars not shown"),
         "r_edge": dict(title="DECK EDGE AND SLAB OVER MG1, 3D", az=38, el=32, skip=lambda b: b["layer"].startswith("Cross"), where="Deck edge beside MG1, near mid-span", brk="x0x1y1",
-                       foot="Kerb not shown: its steel is on the HOLD list"),
+                       foot=f"Crash barrier above the slab: sheet {VIEWS['bsec'][1]}"),
+        "r_bar": dict(title="CRASH BARRIER AT A PANEL JOINT, 3D", az=-140, el=24, skip=lambda b: b["layer"].startswith(("Cross", "Girder", "Links")), where="Deck edge at a panel joint", brk="x0x1y1",
+                      foot="Seen from the road side. All bars shown"),
         "r_over": dict(title="SLAB OVER INNER GIRDER MG2, 3D", az=52, el=34, skip=lambda b: b["layer"].startswith("Cross"),
                        where="Slab over MG2, near mid-span", brk="x0x1y0y1", foot="Girder cut off below the slab"),
         "r_junc": dict(title="OUTER GIRDER MG1 WITH CROSS GIRDER CG2, 3D", az=-38, el=26, skip=lambda b: b["layer"].startswith("Deck"),
@@ -1358,18 +1544,19 @@ def bars_3d(ctx, sh, key, cell):
         I.box(-inp.bearing_length / 2, inp.bearing_length / 2, ys[0] - bw / 2, ys[0] + bw / 2, -0.06, 0, "#3c4a58")
     I.render(sh, a + 78, b + 24, c - a - 150, d - b - 34, dpi=190 if c - a < 450 else 140)
     # break lines where the concrete has been cut
-    prof = [(y0, z1), (y1, z1)]
+    zb_ = D if key == "r_bar" else z1                                      # level of the slab top
     if "x0" in sp["brk"]:
-        _zigzag(sh, I, (x0 - 0.03, y0, z1), (x0 - 0.03, y1, z1), (1, 0, 0))
+        _zigzag(sh, I, (x0 - 0.03, y0, zb_), (x0 - 0.03, y1, zb_), (1, 0, 0))
     if "x1" in sp["brk"]:
-        _zigzag(sh, I, (x1 + 0.03, y0, z1), (x1 + 0.03, y1, z1), (1, 0, 0))
+        _zigzag(sh, I, (x1 + 0.03, y0, zb_), (x1 + 0.03, y1, zb_), (1, 0, 0))
     if "y0" in sp["brk"]:
-        _zigzag(sh, I, (x0, y0 - 0.03, z1), (x1, y0 - 0.03, z1), (0, 1, 0))
+        _zigzag(sh, I, (x0, y0 - 0.03, zb_), (x1, y0 - 0.03, zb_), (0, 1, 0))
     if "y1" in sp["brk"]:
-        _zigzag(sh, I, (x0, y1 + 0.03, z1), (x1, y1 + 0.03, z1), (0, 1, 0))
+        _zigzag(sh, I, (x0, y1 + 0.03, zb_), (x1, y1 + 0.03, zb_), (0, 1, 0))
     # labels: bar marks and concrete members, in columns at the sides
     txt = {"S1": "slab bottom, across", "S2": "slab bottom, along", "S3": "top, deck edge", "S4": "top, over girder", "S5": "top, along",
-           "C1": "bottom, ends up", "C2": "top, ends down", "C3": "cross girder links", M["top"]: "hanger bars", M["side"]: "side face", M["outer"]: "outer link", M["inner"]: "inner link"}
+           "C1": "bottom, ends up", "C2": "top, ends down", "C3": "cross girder links", M["top"]: "hanger bars", M["side"]: "side face", M["outer"]: "outer link", M["inner"]: "inner link",
+           "K1": "main, traffic face", "K2": "outer face", "K3": "sloping foot", "K4": "along the panel", "K5": "below the joint"}
     lab = []
     for base, pcs in seen.items():
         isg = base in G["rowmark"]
@@ -1405,6 +1592,7 @@ def bars_3d(ctx, sh, key, cell):
             "r_edge": [((x0, ys[0], z0 + 0.12), "MG1"), ((x0, -G["W"] + 0.45, D - t / 2), f"SLAB {t * 1000:.0f}")],
             "r_junc": [((x0 + 0.25, ys[0] + bw / 2, D * 0.55), "MG1"), ((cg - G["cgw"] / 2, y1 - 0.12, D * 0.45), "CG2")],
             "r_over": [((x0, ys[1], z0 + 0.10), "MG2"), ((x0, y0 + 0.2, D - t / 2), f"SLAB {t * 1000:.0f}")],
+            "r_bar": [((x1, -G["W"] + 0.25, D + 0.95), "PANEL"), ((x1, -G["W"] + 0.78, D - t / 2), f"SLAB {t * 1000:.0f}")],
             "r_mid": [((x0, ys[g], D * 0.42), f"MG{g + 1}"), ((x0, y1 - 0.25, D - t / 2), "SLAB")]}[key]
     from_w = lambda s_: 1.9 * len(s_) + 3
     for p, s_ in tags:
@@ -1425,6 +1613,15 @@ def draw_shape(sh, x0, y0, w, h, g, lay):
         yb, yt = y0 + 3.6, y0 + h - 1.3
         sh.line([(a + 3, yt - 3), (a, yt), (a, yb), (b, yb), (b, yt), (a, yt), (a + 3.8, yt - 2.4)], lay, w=0.5)
         sh.text((a + b) / 2, yb - 1.8, str(g["a"]), 1.9, "m"); sh.text(b + 1.5, (yb + yt) / 2 - 1, str(g["b"]), 1.9); sh.text(b + 13, (yb + yt) / 2 - 1, f"hooks {g['hook']}", 1.7)
+        return
+    if g["type"] == "path":                                 # turned on its side: the upright part runs across the cell
+        Q = [(z, u) for u, z in g["pts"]]
+        x_, y_ = [q[0] for q in Q], [q[1] for q in Q]
+        P = [(x0 + 14 + (p - min(x_)) / (max(x_) - min(x_)) * (w - 24), y0 + 4 + (max(y_) - q) / (max(y_) - min(y_)) * (h - 8)) for p, q in Q]
+        sh.line(P, lay, w=0.6)
+        for i, (p, q) in enumerate(zip(P[:-1], P[1:])):
+            xm, ym = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+            sh.text(xm - 1.5 if i == 0 else xm, ym if i == 0 else ym + 2.2, str(g["seg"][i]), 1.8, "r" if i == 0 else "m")
         return
     a, b = x0 + 12, x0 + w - 12
     L, R = g["legs"]
@@ -1467,10 +1664,9 @@ def sheet_bbs(ctx, no):
     return sh
 
 
-HOLDS = [("Kerb and railing reinforcement", "Not designed. Starter bars must be in place before the slab is cast."),
-         ("Bearings and pedestals", "Type, size, levels and fixing bolts; bearing zone (bursting) steel."),
+HOLDS = [("Bearings and pedestals", "Type, size, levels and fixing bolts; bearing zone (bursting) steel."),
          ("Jacking points", "Positions for lifting the deck to replace bearings; end cross girder check for jacking."),
-         ("Expansion joints", "Joint type, recess size and anchor steel at both ends."),
+         ("Expansion joints", "Joint type, recess size and anchor steel at both ends; barrier gap at the abutments."),
          ("Drainage", "Spout size, spacing and trimming steel; waterproofing."),
          ("Levels", "Crossfall, camber, long gradient and formwork levels."),
          ("Seismic restraints", "Stoppers and holding-down devices, if the zone needs them."),
@@ -1489,8 +1685,8 @@ def notes_columns(ctx, sh, xl):
     head(x, y, "GENERAL NOTES"); y -= 6
     N = ["All dimensions are in mm unless noted. Work to written dimensions.",
          "These drawings cover the reinforced concrete superstructure only.",
-         f"Concrete M{inp.fck:.0f}. Reinforcement Fe {inp.fyk:.0f} deformed bars to IS 1786:2008, tested before use.",
-         f"Clear cover: girders {inp.girder_clear_cover_mm:.0f} to links, slab {inp.slab_cover_mm:.0f} top and bottom, bar ends 50 (IRC 112 Table 14.2).",
+         f"Concrete M{inp.fck:.0f}, crash barriers M{BR.FCK:.0f}. Reinforcement Fe {inp.fyk:.0f} deformed bars to IS 1786:2008, tested before use.",
+         f"Clear cover: girders {inp.girder_clear_cover_mm:.0f} to links, slab {inp.slab_cover_mm:.0f} top and bottom, crash barrier {BR.cover(inp) * 1000:.0f}, bar ends 50 (IRC 112 Table 14.2).",
          "Bend bars cold and slowly round the mandrels in the table. Do not rebend or straighten bars on site.",
          "Laps and couplers only where shown. Any other splice needs the engineer's approval.",
          "Tie every crossing at the edges and at least alternate crossings elsewhere, wire ends turned inwards.",
@@ -1521,7 +1717,7 @@ def notes_columns(ctx, sh, xl):
     sh.table(x, y, [8, w - 78, 30, 40], [["No.", "<Check", "Tolerance", "Signed, date"]] + [[i, "<" + a, b, ""] for i, (a, b) in enumerate([
         ("Bar size, number and mark against the schedule", "none"), ("Cover at soffit, sides and top", "MoRTH 1600"), ("Spacing of links and slab bars", "MoRTH 1600"),
         ("Splice positions and type", "as drawn"), ("Clear gaps between girder bars", f"min {ctx.res['girders']['gap']:.0f}"),
-        ("Height of top slab steel on chairs", "MoRTH 1600"), ("Embedded items and starter bars", "HOLD list"), ("Forms clean, tight and at level", "HOLD list")], 1)], 2.1, 6)
+        ("Height of top slab steel on chairs", "MoRTH 1600"), ("Barrier bars K1 to K3 tied in, embedded items", "as drawn"), ("Forms clean, tight and at level", "HOLD list")], 1)], 2.1, 6)
     # second column
     x, y = xl + w + 12, Y1 - 6
     head(x, y, "STEEL BY BAR SIZE"); y -= 4
@@ -1568,7 +1764,7 @@ def notes_columns(ctx, sh, xl):
                           f"Outside diameter not more than {1.6 * inp.girder_bar_mm:.0f} mm, or the gaps must be checked again.", w, 2.3)
         y -= 5
     head(x, y, "COLOURS"); y -= 6
-    for i, (n, l) in enumerate((("Girder main bars", "RB-MAIN"), ("Links", "RB-LINK"), ("Hanger and side-face bars", "RB-SIDE"), ("Slab bottom bars", "RB-SLAB-BOT"), ("Slab top bars", "RB-SLAB-TOP"), ("Cross girder bars", "RB-CROSS"))):
+    for i, (n, l) in enumerate((("Girder main bars", "RB-MAIN"), ("Links", "RB-LINK"), ("Hanger and side-face bars", "RB-SIDE"), ("Slab bottom bars", "RB-SLAB-BOT"), ("Slab top bars", "RB-SLAB-TOP"), ("Cross girder bars", "RB-CROSS"), ("Crash barrier bars", "RB-BARRIER"))):
         xx, yy = x + (i % 2) * 85, y - 6 * (i // 2)
         sh.line([(xx, yy), (xx + 14, yy)], l, w=1.0); sh.text(xx + 17, yy, n, 2.3)
 
@@ -1577,10 +1773,12 @@ def make_sheets(inp, res, failed=0):
     """All shop drawings, in order. failed: number of design checks not met (stamped on every sheet)."""
     ctx = Ctx(inp, res)
     ctx.status = STATUS_FAIL if failed or any(not c["ok"] for c in ctx.d["checks"]) else STATUS
+    if not res.get("barrier"):
+        raise ValueError("The crash barrier could not be designed: the cantilever slab is too thin at the girder. Increase its thickness.")
     if not ctx.G["xl"]:
         raise ValueError("The girder web fails in shear, so there are no links to draw. Use a wider web, a deeper girder or stronger concrete.")
     fns = [sheet_ga, sheet_iso, sheet_slab, sheet_slab_details, sheet_girder, sheet_girder_sections, sheet_girder_end,
-           sheet_cross, sheet_junction, sheet_bbs]
+           sheet_cross, sheet_junction, sheet_barrier, sheet_bbs]
     out = [f(ctx, i) for i, f in enumerate(fns, 1)]
     for sh in out:
         frame(sh, ctx, len(out))

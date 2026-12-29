@@ -23,7 +23,7 @@ EXAMPLE_8_7 = BridgeInput(name="Example 8.7: 16 m RCC T-beam bridge (Class AA tr
                           # Choices the textbook made that differ from IRC 6:2017 / IRC 112:2020,
                           # kept here so the example can be compared with the book:
                           gamma_concrete=24.0, gamma_surfacing_uls=1.35, gamma_surfacing_sls=1.0,
-                          poisson=0.15, cross_girder_impact_own_span=False,
+                          edge="kerb", poisson=0.15, cross_girder_impact_own_span=False,
                           vehicles=("AA_T",), class_a=False, cantilever_root_thickness=None)   # the book checks Class AA tracked only
 
 # (section, symbol, book value, slide, why the engine may differ)

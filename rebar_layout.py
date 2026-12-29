@@ -8,8 +8,10 @@ import math
 
 try:
     from . import detailing as DT
+    from . import barrier as BR
 except ImportError:
     import detailing as DT
+    import barrier as BR
 
 END_COVER = 0.05            # concrete end to bar end (m)
 COUPLER_DIA = 1.6           # outside diameter of a coupler / bar diameter (typical; maker's data governs)
@@ -143,6 +145,77 @@ def loop(c, h, a, z0, z1, hook, plane):
     return [((c + o, h + u, z) if plane == "yz" else (h + u, c + o, z)) for (u, z), o in zip(P, off)]
 
 
+def barrier_bars(inp, G, br, bar, out, ls10):
+    """Crash barrier steel, both edges. K1 main bar near the traffic face, K2 outer bar, K3 bar along the sloping foot:
+    a set beside every m-th S3 bar, clear of the panel joints. K4 bars along each panel, K5 bars in the solid strip below the joints."""
+    mm, W, D, L, e = 1e-3, G["W"], G["D"], G["L"], G["e"]
+    c, h, w = BR.cover(inp), br["H"], inp.wearing_coat
+    p1, p2, p3, pl = br["dia"] * mm, br["dia_o"] * mm, br["dia_f"] * mm, br["dia_l"] * mm
+    zf = G["z_b2"] + 0.005 + 0.001 + max(p1, p2, p3) / 2 - D           # feet of the upright bars lie on the bottom mat
+    ztop = h - c
+    n, Lp = br["n_panels"], br["Lp"]
+    joints = [-e + i * Lp for i in range(n + 1)]
+    # sets of upright bars: beside S3 bars, at most 200 mm apart, clear of the joints
+    xs, sets = G["x_S3"], []
+    clear = BR.JOINT / 2 + c + 0.030
+    for a, b in zip(joints[:-1], joints[1:]):
+        inside = [x for x in xs if a + clear <= x <= b - clear]
+        if not inside:
+            continue
+        pick = [inside[0]]
+        while pick[-1] < inside[-1] - 1e-9:
+            pick.append(max(x for x in inside if x <= pick[-1] + 0.2001) if any(pick[-1] < x <= pick[-1] + 0.2001 for x in inside) else next(x for x in inside if x > pick[-1]))
+        sets += pick
+    # centre lines (u, z)
+    u1 = lambda z: BR.u_main(inp, z, br["dia"])
+    u2 = lambda z: BR.u_outer(inp, z, br["dia_o"], c)
+    ut = BR.WIDTH - c - p3 / 2                                           # K3: upright part, slope, then beside K1
+    sl = 0.175 / 0.25                                                    # slope of the foot face (u per z)
+    nrm = math.hypot(1, sl) * (c + p3 / 2)
+    face = lambda z: BR.WIDTH - sl * (z - (w + BR.TOE)) - nrm            # line parallel to the sloping face
+    z_a = w + BR.TOE + (BR.WIDTH - nrm - ut) / sl                        # where the slope starts
+    k1_in = lambda z: u1(z)
+    z_b = z_a
+    while face(z_b) > k1_in(z_b):
+        z_b += 0.001                                                     # where it reaches the main bar
+    path1 = [(0.040 + G["sb"] + 0.012, zf), (u1(zf), zf), (u1(ztop), ztop)]
+    path2 = [(u2(zf) + 0.25, zf), (u2(zf), zf), (u2(ztop), ztop)]
+    path3 = [(ut + 0.15, zf), (ut, zf), (ut, z_a), (u1(z_b), z_b), (u1(z_b + 0.30), z_b + 0.30)]
+    G["bar_paths"] = {"K1": path1, "K2": path2, "K3": path3}
+    G["bar_sets"], G["bar_joints"] = sets, joints
+    mid = L / 2
+    for sg in (-1, 1):
+        for x in sets:
+            q = 1 if x < mid else -1                                     # K1 and K3 on the mid-span side of S3, K2 on the other
+            xk = {"K1": x + q * ((G["sb"] + p1) / 2 + 0.001), "K2": x - q * ((G["sb"] + p2) / 2 + 0.001)}
+            xk["K3"] = xk["K1"] + q * ((p1 + p3) / 2 + 0.001)
+            for mk, path, dia in (("K1", path1, br["dia"]), ("K2", path2, br["dia_o"]), ("K3", path3, br["dia_f"])):
+                seg = [5 * round(math.dist(a, b) * 200) for a, b in zip(path[:-1], path[1:])]
+                out.append({"base": mk, "layer": "Crash barrier bars", "dia": dia, "pts": [(xk[mk], sg * (W - u), D + z) for u, z in path],
+                            "dev": sum(seg), "girder": None, "row": None,
+                            "geom": {"type": "path", "seg": seg, "pts": [[round(u * 1000), round(z * 1000)] for u, z in path]}})
+        # bars along the barrier, inside the upright bars
+        z0 = w + BR.JOINT_ABOVE_ROAD + c + pl / 2
+        nz = math.ceil((ztop - 0.02 - z0) / (br["s_l"] * mm) - 1e-9)
+        zl = [z0 + (ztop - 0.02 - z0) * i / nz for i in range(nz + 1)]
+        i1 = lambda z: u1(z) - (p1 + pl) / 2 - 0.001
+        i2 = lambda z: u2(z) + (p2 + pl) / 2 + 0.001
+        lines = [(i1(z), z) for z in zl] + [(i2(z), z) for z in zl]
+        zt1, zt2 = z_a - 0.02, (z_a + z_b) / 2
+        off = (p3 + pl) / 2 + 0.001
+        lines += [(ut - off, zt1), (face(zt2) - off * math.hypot(1, sl), zt2)]
+        G["bar_k4"] = lines
+        for a, b in zip(joints[:-1], joints[1:]):
+            ga, gb = (a + 0.05 if a == joints[0] else a + BR.JOINT / 2 + c), (b - 0.05 if b == joints[-1] else b - BR.JOINT / 2 - c)
+            for u, z in lines:
+                bar("K4", "Crash barrier bars", br["dia_l"], ga, gb, lambda x, dy=0, dz=0, u=u, z=z: (x, sg * (W - u), D + z), 0, ls10)
+        zs = 0.040
+        G["bar_k5"] = [(i1(zs), zs), (i2(zs), zs), (ut - off, zs)]
+        for i, (u, z) in enumerate(G["bar_k5"]):
+            s_ = {0: 1, 1: -1, 2: 1}[i]                                  # the lapped bar steps to the inside of the barrier
+            bar("K5", "Crash barrier bars", br["dia_l"], G["xa"], G["xb"], lambda x, dy=0, dz=0, u=u, z=z, s_=s_: (x, sg * (W - u + s_ * dy), D + z), i, ls10, shift=(0.010, 0))
+
+
 def build(inp, res, dtl):
     """All bars: list of dicts {base, layer, dia, pts, dev (mm), geom, girder, spl}. Also returns the geometry."""
     G = geometry(inp, res, dtl)
@@ -273,8 +346,17 @@ def build(inp, res, dtl):
                     bar("S4", "Deck slab top bars", inp.slab_bar_mm, y0 - hw, y0 + hw, lambda u, dx=0, dz=0, x=x: (x, u, G["z_t1"]), 0, ls_s)
     G["s_tl"] = min(2 * inp.slab_thickness, 0.25, 0.20)
     G["y_S5"] = spread(ya + 0.05, yb - 0.05, G["s_tl"])
+    br = res.get("barrier")
+    if br:                                                # the upright barrier bars pass the top mat: long bars stand clear beside them
+        zt = G["z_t2"] - G["D"]
+        for uk in (BR.u_main(inp, zt, br["dia"]), BR.u_outer(inp, zt, br["dia_o"], BR.cover(inp)), BR.WIDTH - BR.cover(inp) - br["dia_f"] * mm / 2):
+            for yk in (W - uk, -(W - uk)):
+                G["y_S5"] = [yk + 0.014 if yk - 0.026 < y < yk + 0.014 else y for y in G["y_S5"]]
     for i, y in enumerate(G["y_S5"]):
         bar("S5", "Deck slab top bars", 10, xa, xb, lambda u, dy=0, dz=0, y=y: (u, y + dy, G["z_t2"]), i, ls10, shift=(0.010, 0))
+
+    if br and G["x_S3"]:
+        barrier_bars(inp, G, br, bar, out, ls10)
 
     # ---- cross girders
     G["y_cl"] = []
